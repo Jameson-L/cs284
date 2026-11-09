@@ -1,0 +1,17 @@
+# Matched unmasked reference for the two-pass Wuthering Waves HUD experiment.
+extract:
+  fps: 4.0
+  max_frames: 300
+  max_width: 1280
+mask:
+  mode: none
+sfm:
+  matcher: sequential
+  overlap: 60
+  min_registered_fraction: 0.20
+  max_pose_rotation_deg: 30
+train:
+  method: splatfacto
+  iterations: 30000
+  seed: 42
+  disagreement_refinement: false

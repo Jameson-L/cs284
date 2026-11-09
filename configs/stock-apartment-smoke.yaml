@@ -1,0 +1,7 @@
+# First end-to-end 3D Gaussian-splat experiment: no HUD is present in this video.
+mask:
+  mode: none
+train:
+  method: splatfacto
+  iterations: 7000
+  seed: 42

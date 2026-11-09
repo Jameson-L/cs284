@@ -1,0 +1,18 @@
+# Stock Nerfstudio Gaussian splatting with the shared Wuthering Waves
+# camera-mode UI excluded from both COLMAP and the photometric loss.
+extract:
+  fps: 4.0
+  max_frames: 300
+  max_width: 1280
+mask:
+  mode: manual
+sfm:
+  # Stylized, dark footage produced several disconnected COLMAP components on
+  # the first pass. Search farther along the camera path, then train only on
+  # the largest internally consistent component rather than guessing poses.
+  overlap: 60
+  min_registered_fraction: 0.20
+train:
+  method: splatfacto
+  iterations: 30000
+  seed: 42

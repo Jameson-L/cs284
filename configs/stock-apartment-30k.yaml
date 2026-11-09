@@ -1,0 +1,7 @@
+# Clean full-budget baseline experiment for the provided no-HUD video.
+mask:
+  mode: none
+train:
+  method: splatfacto
+  iterations: 30000
+  seed: 42

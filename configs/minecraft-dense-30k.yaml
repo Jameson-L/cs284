@@ -1,0 +1,17 @@
+# Dense pass over the most continuous portion of minecraft.mov. The first
+# reconstruction showed large pose discontinuities outside this time window.
+extract:
+  fps: 10.0
+  max_frames: 250
+  max_width: 1280
+  start_seconds: 13.0
+  duration_seconds: 22.0
+mask:
+  mode: none
+sfm:
+  matcher: sequential
+  overlap: 30
+train:
+  method: splatfacto
+  iterations: 30000
+  seed: 42

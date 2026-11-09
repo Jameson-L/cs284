@@ -1,0 +1,54 @@
+extract:
+  fps: 6.0
+  max_frames: 300
+  max_width: 1280
+  start_seconds: 0.0
+  duration_seconds: null
+  min_blur_score: 0.0
+  min_frame_difference: 0.0
+mask:
+  mode: auto  # auto, common, manual, none
+  sample_count: 48
+  analysis_width: 640
+  temporal_std_threshold: 0.025
+  edge_persistence: 0.80
+  candidate_edge_persistence: 0.50
+  candidate_dilation_pixels: 12
+  border_fraction: 0.25
+  detect_center: true
+  center_radius: 0.035  # radius in normalized screen coordinates
+  max_mask_fraction: 0.45
+  foreground_sample_count: 32
+  foreground_analysis_width: 256
+  foreground_shift_radius: 14
+  foreground_patch_size: 13
+  foreground_min_motion_pixels: 1.0
+  foreground_score_quantile: 0.78
+  foreground_minimum_score: 0.22
+  foreground_dilation_pixels: 4
+  foreground_component_min_area: 24
+sfm:
+  matcher: sequential  # exhaustive for short unordered captures
+  overlap: 15
+  focal_length_factor: 1.2
+  min_registered_fraction: 0.5
+  min_registered_images: 12
+  holdout_every: 8
+  max_pose_rotation_deg: null  # optional coarse-to-fine pose-track selection
+train:
+  method: splatfacto  # stock reference; game-splat enables the cel terms
+  iterations: 30000
+  seed: 42
+  edge_weight: 0.15
+  flat_weight: 0.02
+  edge_boost: 2.0
+  flat_threshold: 0.025
+  sh_degree: 3
+  refine_poses: true
+  disagreement_refinement: false
+  preliminary_iterations: 5000
+  disagreement_threshold: 0.15  # mean absolute RGB error, range 0–1
+  disagreement_frame_fraction: 0.6
+  disagreement_checkpoints: 2
+  disagreement_min_frames: 3
+  disagreement_closing_pixels: 2

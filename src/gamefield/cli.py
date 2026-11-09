@@ -1,0 +1,71 @@
+import argparse
+import json
+from pathlib import Path
+
+from .colmap import reconstruct
+from .config import load_config
+from .editor import make_editor
+from .frames import extract_frames
+from .masks import build_masks
+from .pipeline import prepare, produce_artifact, run_workflow, train
+
+
+def main():
+    parser = argparse.ArgumentParser(description="GameField: gameplay video to Gaussian splats")
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in ("prepare", "extract", "mask", "reconstruct", "train"):
+        cmd = sub.add_parser(name)
+        cmd.add_argument("--dataset", type=Path, required=True)
+        cmd.add_argument("--config", type=Path)
+        if name in {"prepare", "extract"}:
+            cmd.add_argument("--video", type=Path, required=True)
+        if name in {"prepare", "mask"}:
+            cmd.add_argument("--manual", type=Path)
+        if name == "train":
+            cmd.add_argument("--run-dir", type=Path, required=True)
+    for name in ("evaluate", "render", "export"):
+        cmd = sub.add_parser(name)
+        cmd.add_argument("--run-dir", type=Path, required=True)
+        if name == "render":
+            cmd.add_argument("--camera-path", type=Path)
+    editor = sub.add_parser("mask-editor")
+    editor.add_argument("--image", type=Path, required=True)
+    editor.add_argument("--output", type=Path, default=Path("mask-editor.html"))
+    workflow = sub.add_parser("run", help="Prepare, reconstruct, train, export, and render")
+    workflow.add_argument("--video", type=Path, required=True)
+    workflow.add_argument("--dataset", type=Path, required=True)
+    workflow.add_argument("--run-dir", type=Path, required=True)
+    workflow.add_argument("--config", type=Path)
+    workflow.add_argument("--manual", type=Path)
+    workflow.add_argument("--camera-path", type=Path)
+    args = parser.parse_args()
+    cfg = load_config(getattr(args, "config", None))
+    try:
+        if args.command == "prepare":
+            result = prepare(args.video, args.dataset, cfg, args.manual)
+        elif args.command == "extract":
+            result = extract_frames(args.video, args.dataset, cfg.extract)
+            result = {key: value for key, value in result.items() if key != "frames"}
+        elif args.command == "mask":
+            result = build_masks(args.dataset, cfg.mask, args.manual, cfg.train.disagreement_refinement)
+        elif args.command == "reconstruct":
+            result = reconstruct(args.dataset, cfg)
+        elif args.command == "train":
+            result = train(args.dataset, args.run_dir, cfg)
+        elif args.command == "run":
+            result = run_workflow(args.video, args.dataset, args.run_dir, cfg, args.manual,
+                                  args.camera_path)
+        elif args.command == "mask-editor":
+            make_editor(args.image, args.output)
+            result = {"editor": str(args.output.resolve())}
+        else:
+            result = produce_artifact(
+                args.command, args.run_dir, getattr(args, "camera_path", None)
+            )
+    except (ValueError, FileNotFoundError, FileExistsError, RuntimeError) as exc:
+        parser.exit(1, f"Error: {exc}\n")
+    print(json.dumps(result, indent=2))
+
+
+if __name__ == "__main__":
+    main()
