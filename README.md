@@ -1,5 +1,11 @@
 # GameField
 
+Experimental automatic texture reuse on the Minecraft capture is documented in
+[the repeated-material pilot](docs/shared-material-pilot.md). It includes CPU
+patch discovery and a separate bounded refinement experiment that reuses an
+existing checkpoint and exports standard Gaussian PLYs. This is an initial
+appearance-transfer experiment; full automatic material recovery is not claimed.
+
 Turn a continuous gameplay recording into a renderable 3D Gaussian scene without manually supplied camera poses:
 
 ```text

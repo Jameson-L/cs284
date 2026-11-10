@@ -1,0 +1,10 @@
+# Small CPU-only feasibility sample for automatic texture-repeat discovery.
+extract:
+  fps: 0.25
+  max_frames: 12
+  max_width: 1280
+mask:
+  mode: auto
+train:
+  method: game-splat-baseline
+  refine_poses: false

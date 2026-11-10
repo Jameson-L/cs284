@@ -7,6 +7,7 @@ from .config import load_config
 from .editor import make_editor
 from .frames import extract_frames
 from .masks import build_masks
+from .materials import RepeatConfig, write_repeat_report
 from .pipeline import prepare, produce_artifact, run_workflow, train
 
 
@@ -38,6 +39,12 @@ def main():
     workflow.add_argument("--config", type=Path)
     workflow.add_argument("--manual", type=Path)
     workflow.add_argument("--camera-path", type=Path)
+    repeats = sub.add_parser("discover-materials", help="Find automatic repeated texture patches")
+    repeats.add_argument("--dataset", type=Path, required=True)
+    repeats.add_argument("--output", type=Path, required=True)
+    repeats.add_argument("--patch-size", type=int, default=80)
+    repeats.add_argument("--max-pairs", type=int, default=12)
+    repeats.add_argument("--max-proposals", type=int, default=700)
     args = parser.parse_args()
     cfg = load_config(getattr(args, "config", None))
     try:
@@ -58,6 +65,11 @@ def main():
         elif args.command == "mask-editor":
             make_editor(args.image, args.output)
             result = {"editor": str(args.output.resolve())}
+        elif args.command == "discover-materials":
+            result = write_repeat_report(args.dataset, args.output, RepeatConfig(
+                patch_size=args.patch_size, max_pairs=args.max_pairs,
+                max_proposals=args.max_proposals,
+            ))
         else:
             result = produce_artifact(
                 args.command, args.run_dir, getattr(args, "camera_path", None)
