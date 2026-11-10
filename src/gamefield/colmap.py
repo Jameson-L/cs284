@@ -258,6 +258,10 @@ def _reconstruct_once(
         db,
         "--SiftMatching.use_gpu",
         "0",
+        "--SiftMatching.max_ratio",
+        str(cfg.sift_matching_max_ratio),
+        "--SiftMatching.guided_matching",
+        "1" if cfg.guided_matching else "0",
     ]
     if cfg.matcher == "sequential":
         match += ["--SequentialMatching.overlap", str(cfg.overlap)]
