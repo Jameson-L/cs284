@@ -24,7 +24,8 @@ cpu_image = (
         "numpy==1.26.4", "opencv-python-headless==4.10.0.84", "Pillow==11.1.0", "PyYAML==6.0.2"
     )
     .env({"QT_QPA_PLATFORM": "offscreen", "OMP_NUM_THREADS": "8"})
-    .add_local_dir(ROOT / "src", "/opt/gamefield/src", copy=True)
+    .add_local_dir(ROOT / "src", "/opt/gamefield/src", copy=True,
+                   ignore=["**/__pycache__/**", "**/*.pyc"])
     .add_local_file(ROOT / "pyproject.toml", "/opt/gamefield/pyproject.toml", copy=True)
     .run_commands("python -m pip install --no-deps /opt/gamefield")
 )
@@ -55,7 +56,8 @@ gpu_image = (
             "TORCH_HOME": "/data/cache/torch",
         }
     )
-    .add_local_dir(ROOT / "src", "/opt/gamefield/src", copy=True)
+    .add_local_dir(ROOT / "src", "/opt/gamefield/src", copy=True,
+                   ignore=["**/__pycache__/**", "**/*.pyc"])
     .add_local_file(ROOT / "pyproject.toml", "/opt/gamefield/pyproject.toml", copy=True)
     .run_commands(
         "python -m pip install --no-deps /opt/gamefield",

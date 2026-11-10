@@ -30,7 +30,9 @@ from gamefield.surface_materials import (
 
 
 def run_surface_pilot(config_path, dataset, output, iterations=400, discovery_frames=12,
-                      maximum_parents=2048, repeat_weight=0.15, arms=None, reference=None):
+                      maximum_parents=2048, repeat_weight=0.15, arms=None, reference=None,
+                      discovery_only=False, patch_size=64, maximum_pairs=24,
+                      minimum_detail_correlation=0.0):
     from nerfstudio.utils.eval_utils import eval_setup
 
     config_path, dataset, output = map(Path, (config_path, dataset, output))
@@ -52,7 +54,8 @@ def run_surface_pilot(config_path, dataset, output, iterations=400, discovery_fr
     manager, model = pipeline.datamanager, pipeline.model
     model.eval()
     model.step = 30000
-    cached_train, cached_eval = manager.cached_train, manager.cached_eval
+    cached_train = manager.cached_train
+    cached_eval = [] if discovery_only else manager.cached_eval
     device = model.device
     for parameter in model.parameters():
         parameter.requires_grad_(False)
@@ -104,7 +107,7 @@ def run_surface_pilot(config_path, dataset, output, iterations=400, discovery_fr
                           "intrinsics": k, "pose": pose}
         return views[key]
 
-    cfg = RepeatConfig(patch_size=64, max_pairs=24, max_proposals=1200,
+    cfg = RepeatConfig(patch_size=patch_size, max_pairs=maximum_pairs, max_proposals=1200,
                        min_correlation=0.9, min_gradient_correlation=0.65)
     discovery, verified, transfers = [], [], {}
     rejected = Counter()
@@ -205,13 +208,28 @@ def run_surface_pilot(config_path, dataset, output, iterations=400, discovery_fr
                                                 "support_fraction": support_fraction,
                                                 "planes": planes, "checks": checks})
                 continue
+            if minimum_detail_correlation:
+                from gamefield.texture_prior import detail_correlation
+
+                observed = remap(view["image"], full_pixels[1])
+                detail = detail_correlation(sample["expected"].cpu().numpy(), observed,
+                                            sample["support"][..., 0].cpu().numpy() > 0)
+                if detail < minimum_detail_correlation:
+                    rejected["texture_detail_disagreement"] += 1
+                    continue
+            else:
+                detail = None
             identifier = len(verified)
             record = {"id": identifier, "train_index": index, "pair_index": pair_number,
                       "pair": pair, "planes": planes, "checks": checks,
                       "transfer_support_fraction": support_fraction,
+                      "detail_correlation": detail,
                       "receiver_world": world_points[1], "receiver_pixels": pixels[1],
                       "verification_indices": [c["train_index"] for c in passing]}
             verified.append(record)
+            record["support_file"] = f"support-{identifier:03d}.png"
+            save_image(output/record["support_file"],
+                       (sample["support"][..., 0].cpu().numpy()*255).astype(np.uint8))
             transfers.setdefault(index, []).append(sample)
             row["accepted"].append(identifier)
             donor_preview = sample["expected"].detach().cpu().numpy()
@@ -236,6 +254,9 @@ def run_surface_pilot(config_path, dataset, output, iterations=400, discovery_fr
                "discovery": discovery, "verified": verified, "rejections": dict(rejected)}))
     if not verified:
         raise ValueError("No planar, independently verified repeats with a resolution advantage")
+    if discovery_only:
+        return {"output": str(output), "verified_patches": len(verified),
+                "rejections": dict(rejected), "elapsed_seconds": time.monotonic()-started}
 
     # Select parent splats by footprint, plane proximity and frozen-baseline visibility.
     means = original["means"].cpu().numpy()
