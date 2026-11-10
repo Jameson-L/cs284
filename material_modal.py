@@ -16,9 +16,10 @@ else:
 app = modal.App("gamefield-material-pilot")
 
 
-@app.function(image=gpu_image, gpu=["L4", "A10G"], cpu=8, memory=32768,
+@app.function(image=gpu_image, gpu="A10G", cpu=8, memory=32768,
               volumes={str(MOUNT): volume}, timeout=3600, max_containers=1)
-def pilot(scene: str, source_run: str, run_id: str, iterations: int):
+def pilot(scene: str, source_run: str, run_id: str, iterations: int, mode: str = "color",
+          reference_run: str = ""):
     import json
     import os
 
@@ -32,8 +33,14 @@ def pilot(scene: str, source_run: str, run_id: str, iterations: int):
     os.environ["TORCH_EXTENSIONS_DIR"] = f"/data/cache/material_extensions/{architecture}"
     print(f"Material pilot GPU: {torch.cuda.get_device_name()} (sm_{major}{minor})", flush=True)
 
-    from gamefield.ns.material_refine import run_pilot
     from gamefield.pipeline import safe_name
+
+    if mode == "color":
+        from gamefield.ns.material_refine import run_pilot
+    elif mode in ("geometry", "geometry_ablation"):
+        from gamefield.ns.surface_refine import run_surface_pilot as run_pilot
+    else:
+        raise ValueError("Mode must be color, geometry, or geometry_ablation")
 
     scene, source_run, run_id = map(safe_name, (scene, source_run, run_id))
     volume.reload()
@@ -43,14 +50,19 @@ def pilot(scene: str, source_run: str, run_id: str, iterations: int):
         raise ValueError("Source reconstruction must be complete")
     config = Path(manifest["config_path"])
     output = MOUNT / "material_pilots" / scene / run_id
+    kwargs = {}
+    if mode == "geometry_ablation":
+        reference = MOUNT / "material_pilots" / scene / safe_name(reference_run)
+        kwargs = {"reference": reference, "arms": ("split_color_control", "split_color_shared")}
     try:
-        return run_pilot(config, MOUNT / "scenes" / scene, output, iterations)
+        return run_pilot(config, MOUNT / "scenes" / scene, output, iterations, **kwargs)
     finally:
         volume.commit()
 
 
 @app.local_entrypoint()
-def main(scene: str, source_run: str, run_id: str, iterations: int = 120):
+def main(scene: str, source_run: str, run_id: str, iterations: int = 120, mode: str = "color",
+         reference_run: str = ""):
     import json
 
-    print(json.dumps(pilot.remote(scene, source_run, run_id, iterations), indent=2))
+    print(json.dumps(pilot.remote(scene, source_run, run_id, iterations, mode, reference_run), indent=2))

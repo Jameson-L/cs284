@@ -1,5 +1,9 @@
 # Automatic repeated-material pilot
 
+The geometry-aware follow-up on **Minecraft 2** is documented in
+[the surface pilot](minecraft2-surface-pilot.md). It adds independent-view checks,
+automatic plane fitting, matched local splitting, and constrained geometry updates.
+
 This experiment tests whether shared texture observations can improve a normal
 Gaussian scene. It uses no clicks, material labels, hand-authored UV coordinates,
 or Minecraft world files. The output is ordinary Gaussian PLY data.
@@ -55,7 +59,7 @@ modal run --detach material_modal.py \
   --run-id automatic-repeat-pilot-v3 --iterations 120
 ```
 
-This command is billable. The worker is one L4 or A10G with an hour timeout. It does not
+This command is billable. The current worker is one A10G with an hour timeout. It does not
 rerun COLMAP or the original 30,000 training steps. Source artifacts are read-only;
 the pilot writes under `/material_pilots/<scene>/<run-id>` and refuses overwrites.
 Use a fresh run ID each time. The completed initial comparison used

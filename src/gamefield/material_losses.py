@@ -50,7 +50,8 @@ def transfer_samples(image, pairs, valid=None, minimum_scale=1.15):
         if valid is not None:
             for grid in grids:
                 support *= (sample_image(valid.float(), grid) > 0.999).float()
-        result.append({"grid": grids[1], "expected": expected, "support": support,
+        result.append({"grid": grids[1], "donor_grid": grids[0],
+                       "expected": expected, "support": support,
                        "sampling_singular_values": singular.tolist(), "reverse": reverse})
     return result
 
