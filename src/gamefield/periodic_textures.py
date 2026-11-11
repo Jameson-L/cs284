@@ -356,11 +356,12 @@ def match_material_bank(tiles, maximum_receivers=24):
     return selected, diagnostics
 
 
-def discover_cached_materials(cache, output):
+def discover_cached_materials(cache, output, phase_steps=4, period_tolerance=.03, maximum_receivers=24):
     """Run whole-pattern discovery on every cached plane, without chosen tiles."""
     from pathlib import Path
 
     from gamefield.io import write_json
+    from gamefield.texture import NoTextureCandidates
 
     cache, output = Path(cache), Path(output)
     if output.exists():
@@ -368,7 +369,7 @@ def discover_cached_materials(cache, output):
     output.mkdir(parents=True)
     atlases = {int(p.stem.split("-")[-1]): dict(np.load(p)) for p in sorted(cache.glob("atlas-*.npz"))}
     if len(atlases) < 2:
-        raise ValueError("Need independent scene planes to infer a material coordinate frame")
+        raise NoTextureCandidates("Need independent scene planes to infer a material coordinate frame")
     normals = np.asarray([atlas_normal(a) for a in atlases.values()])
     aligned, reports, diagnostics = {}, {}, []
     for identifier, atlas in atlases.items():
@@ -384,11 +385,11 @@ def discover_cached_materials(cache, output):
             peaks, _ = material_periods(rectified["rgb"], resolved, axis)
             reports[str(identifier)]["periods"][f"resolved-{axis}"] = {"peaks": peaks}
         print(f"Material periods: plane {identifier}", flush=True)
-    period, hypotheses = shared_scene_period(aligned, reports)
+    period, hypotheses = shared_scene_period(aligned, reports, tolerance=period_tolerance)
     write_json(output/"periods.json", {"planes": reports, "period": period, "hypotheses": hypotheses})
     periods = []
     for hypothesis in sorted(hypotheses, key=lambda h: h["period"]):
-        if not any(abs(hypothesis["period"]/p-1) < .03 for p in periods):
+        if not any(abs(hypothesis["period"]/p-1) < period_tolerance for p in periods):
             periods.append(hypothesis["period"])
     proposals, predictions = {}, []
     for period in periods:
@@ -396,11 +397,11 @@ def discover_cached_materials(cache, output):
         for identifier, atlas in aligned.items():
             world = atlas["world"]
             step = np.linalg.norm(world[0, -1]-world[0, 0])/(world.shape[1]-1)
-            for phase_y in np.arange(4)/4:
-                for phase_x in np.arange(4)/4:
+            for phase_y in np.arange(phase_steps)/phase_steps:
+                for phase_x in np.arange(phase_steps)/phase_steps:
                     sampled = periodic_tiles(atlas, [period/step]*2, [phase_x, phase_y])
                     tiles.extend(dict(t, plane=identifier, phase=[float(phase_x), float(phase_y)]) for t in sampled)
-        pairs, rejected = match_material_bank(tiles)
+        pairs, rejected = match_material_bank(tiles, maximum_receivers=maximum_receivers)
         proposals[str(period)] = {"tiles": len(tiles), "pairs": pairs, "diagnostics": rejected}
         for pair in pairs:
             selected = [tiles[d] for d in pair["donors"]]
@@ -428,7 +429,7 @@ def discover_cached_materials(cache, output):
                             "world_quads": grids[:, [0, 0, -1, -1], [0, -1, -1, 0]].tolist(),
                             "support_file": filename})
         selected.append(prediction)
-        if len(selected) >= 24:
+        if len(selected) >= maximum_receivers:
             break
     write_json(output/"surface_matches.json", {
         "verified": records, "diagnostics": diagnostics, "hypotheses": proposals,

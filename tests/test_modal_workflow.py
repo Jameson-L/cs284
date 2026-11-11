@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from gamefield.config import Config
+from gamefield.config import Config, config_from_dict
 
 pytest.importorskip("modal")
 spec = importlib.util.spec_from_file_location("modal_app", Path(__file__).parents[1] / "modal_app.py")
@@ -41,3 +41,23 @@ def test_modal_workflow_sequences_remote_stages(tmp_path, monkeypatch, failure):
     report = json.loads((tmp_path / "workflows/scene/run.json").read_text())
     assert report["status"] == ("failed" if failure else "complete")
     assert report["current_stage"] == failure
+
+
+def test_modal_texture_stage_is_optional_and_failure_stops_export(tmp_path, monkeypatch):
+    calls = []
+
+    def stage(action, *args):
+        calls.append(action)
+        if action == "texture":
+            raise RuntimeError("texture failed")
+
+    monkeypatch.setattr(modal_app, "MOUNT", tmp_path)
+    monkeypatch.setattr(modal_app, "volume", SimpleNamespace(reload=lambda: None, commit=lambda: None))
+    monkeypatch.setattr(modal_app, "cpu_stage", SimpleNamespace(remote=stage))
+    monkeypatch.setattr(modal_app, "gpu_stage", SimpleNamespace(remote=stage))
+    cfg = config_from_dict({"texture": {"enabled": True}})
+    with pytest.raises(RuntimeError, match="texture failed"):
+        modal_app.full_workflow.local("scene", "run", cfg.to_dict(), "upload")
+    assert calls == ["prepare", "reconstruct", "train", "texture"]
+    report = json.loads((tmp_path/"workflows/scene/run.json").read_text())
+    assert report["current_stage"] == "texture"

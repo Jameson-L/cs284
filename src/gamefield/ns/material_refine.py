@@ -20,7 +20,7 @@ from gamefield.material_losses import repeat_transfer_loss, transfer_samples
 from gamefield.materials import RepeatConfig, discover_repeats
 
 
-def export_ply(model, path):
+def export_ply(model, path, filter_opacity=True):
     from nerfstudio.scripts.exporter import ExportGaussianSplat
 
     arrays = OrderedDict()
@@ -42,7 +42,7 @@ def export_ply(model, path):
             values = data.detach().cpu().numpy()
             for j in range(values.shape[1]):
                 arrays[f"{prefix}_{j}"] = values[:, j]
-        keep = arrays["opacity"] > -5.5373
+        keep = arrays["opacity"] > -5.5373 if filter_opacity else np.ones(n, bool)
         for value in arrays.values():
             keep &= np.isfinite(value)
         arrays = OrderedDict((key, value[keep]) for key, value in arrays.items())

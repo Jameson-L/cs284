@@ -12,6 +12,7 @@ from gamefield.losses import image_metrics, masked_mean
 from gamefield.material_losses import transfer_samples
 from gamefield.ns.material_refine import export_ply
 from gamefield.surface_materials import SurfaceParameters
+from gamefield.texture import resolve_manifest_path
 from gamefield.texture_prior import (
     build_prior_candidates,
     pixel_intersect,
@@ -26,29 +27,51 @@ SOURCE_RUN = "splatfacto-auto-hard-30k-v1"
 REFERENCE = "surface-repeat-pilot-v5"
 
 
+def artifact_scene(report):
+    """Resolve scene identity, retaining compatibility with Minecraft 2 pilots."""
+    if ("scene" in report) != ("source_run" in report):
+        raise ValueError("Artifact requires both scene and source_run, or neither for a legacy Minecraft 2 run")
+    return report.get("scene", SCENE), report.get("source_run", SOURCE_RUN)
+
+
 class PriorScene:
-    def __init__(self, scene=SCENE, source_run=SOURCE_RUN):
+    def __init__(self, scene=SCENE, source_run=SOURCE_RUN, evaluation_split="val", *, run_dir=None):
         from nerfstudio.utils.eval_utils import eval_setup
 
+        if evaluation_split not in ("val", "test"):
+            raise ValueError("Evaluation split must be validation or final test")
         root = Path("/data")
-        manifest = json.loads((root/"runs"/scene/source_run/"run.json").read_text())
+        explicit = run_dir is not None
+        run_dir = Path(run_dir).resolve() if explicit else root/"runs"/scene/source_run
+        manifest = json.loads((run_dir/"run.json").read_text())
         if manifest["status"] != "complete":
             raise ValueError("Source reconstruction is incomplete")
-        config_path = Path(manifest["config_path"])
+        if explicit and not manifest.get("dataset"):
+            raise ValueError("The completed source run manifest must record its dataset path")
+        config_path = resolve_manifest_path(run_dir, manifest["config_path"])
+        dataset = resolve_manifest_path(run_dir, manifest.get("dataset", root/"scenes"/scene))
+        if explicit:
+            scene, source_run = dataset.name, run_dir.name
 
         def update(config):
-            config.pipeline.datamanager.data = root/"scenes"/scene
-            config.pipeline.datamanager.dataparser.data = root/"scenes"/scene
-            config.load_dir = config_path.parent/"nerfstudio_models"
+            config.pipeline.datamanager.data = dataset
+            config.pipeline.datamanager.dataparser.data = dataset
+            # eval_setup derives load_dir from get_checkpoint_dir after this callback.
+            config.relative_model_dir = (config_path.parent/"nerfstudio_models").resolve()
             return config
 
-        _, pipeline, _, _ = eval_setup(config_path, test_mode="val", update_config_callback=update)
+        config, pipeline, checkpoint_path, step = eval_setup(
+            config_path, test_mode=evaluation_split, update_config_callback=update)
         self.pipeline, self.manager, self.model = pipeline, pipeline.datamanager, pipeline.model
         self.model.eval()
-        self.model.step = 30000
+        self.model.step = step+1
         self.train = self.manager.cached_train
         self.device = self.model.device
         self.scene = scene
+        self.source_run = source_run
+        self.run_dir, self.dataset_path = run_dir, dataset
+        self.config, self.checkpoint_path, self.step = config, checkpoint_path, step
+        self.evaluation_split = evaluation_split
         self.config_path = config_path
         for parameter in self.model.parameters():
             parameter.requires_grad_(False)
@@ -112,12 +135,13 @@ def sampling_scale(xy):
 
 
 def audit_observations(output, scene=SCENE, source_run=SOURCE_RUN, reference=REFERENCE, size=128,
-                       reference_path=None, local_depth_tolerance=None):
+                       reference_path=None, local_depth_tolerance=None, data=None):
     output = Path(output)
     if output.exists():
         raise FileExistsError(output)
     output.mkdir(parents=True)
-    data = PriorScene(scene, source_run)
+    data = data if data is not None else PriorScene(scene, source_run)
+    scene, source_run = data.scene, data.source_run
     reference_dir = Path(reference_path) if reference_path else Path("/data/material_pilots")/scene/reference
     records = json.loads((reference_dir/"surface_matches.json").read_text())["verified"]
     world = np.asarray([canonical_world(data, record, size) for record in records])

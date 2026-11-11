@@ -32,7 +32,7 @@ from gamefield.surface_materials import (
 def run_surface_pilot(config_path, dataset, output, iterations=400, discovery_frames=12,
                       maximum_parents=2048, repeat_weight=0.15, arms=None, reference=None,
                       discovery_only=False, patch_size=64, maximum_pairs=24,
-                      minimum_detail_correlation=0.0):
+                      minimum_detail_correlation=0.0, data=None):
     from nerfstudio.utils.eval_utils import eval_setup
 
     config_path, dataset, output = map(Path, (config_path, dataset, output))
@@ -50,7 +50,10 @@ def run_surface_pilot(config_path, dataset, output, iterations=400, discovery_fr
         config.load_dir = config_path.parent / "nerfstudio_models"
         return config
 
-    _, pipeline, _, _ = eval_setup(config_path, test_mode="val", update_config_callback=update)
+    if data is None:
+        _, pipeline, _, _ = eval_setup(config_path, test_mode="val", update_config_callback=update)
+    else:
+        pipeline = data.pipeline
     manager, model = pipeline.datamanager, pipeline.model
     model.eval()
     model.step = 30000
@@ -252,11 +255,11 @@ def run_surface_pilot(config_path, dataset, output, iterations=400, discovery_fr
 
     write_json(output/"surface_matches.json", serial({"configuration": asdict(cfg),
                "discovery": discovery, "verified": verified, "rejections": dict(rejected)}))
-    if not verified:
-        raise ValueError("No planar, independently verified repeats with a resolution advantage")
     if discovery_only:
         return {"output": str(output), "verified_patches": len(verified),
                 "rejections": dict(rejected), "elapsed_seconds": time.monotonic()-started}
+    if not verified:
+        raise ValueError("No planar, independently verified repeats with a resolution advantage")
 
     # Select parent splats by footprint, plane proximity and frozen-baseline visibility.
     means = original["means"].cpu().numpy()

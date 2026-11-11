@@ -7,6 +7,8 @@ import numpy as np
 def dominant_planes(cloud, maximum=8, trials=512, relative_tolerance=.002):
     cloud = np.asarray(cloud, np.float64)
     cloud = cloud[np.isfinite(cloud).all(1)]
+    if len(cloud) < 150:
+        return []
     center = np.median(cloud, axis=0)
     extent = np.quantile(np.linalg.norm(cloud-center, axis=1), .9)
     tolerance = extent*relative_tolerance

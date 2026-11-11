@@ -1,16 +1,17 @@
 # GameField
 
-Experimental automatic texture reuse on the Minecraft capture is documented in
-[the repeated-material pilot](docs/shared-material-pilot.md). It includes CPU
-patch discovery and a separate bounded refinement experiment that reuses an
-existing checkpoint and exports standard Gaussian PLYs. This is an initial
-appearance-transfer experiment; full automatic material recovery is not claimed.
+Optional repeated-texture refinement is documented in
+[the texture-stage guide](docs/texture-refinement.md). It reuses detailed Gaussian
+templates, supports five configurable fitting regimes and exports ordinary PLYs.
+The measured Minecraft 2 improvement is local to one verified patch; the guide
+records its controls, limitations and the unsuccessful Minecraft 3 preparation.
 
 Turn a continuous gameplay recording into a renderable 3D Gaussian scene without manually supplied camera poses:
 
 ```text
 video → sampled frames → HUD masks → COLMAP poses + sparse geometry
-      → Nerfstudio / gsplat training → held-out renders, flythrough MP4, splat PLY
+      → Nerfstudio / gsplat training → [optional texture refinement]
+      → held-out renders, flythrough MP4, splat PLY
 ```
 
 The main implementation uses **Gaussian splatting**, with Nerfstudio 1.1.5 and gsplat 1.4.0. It includes automatic HUD proposals, an offline manual mask editor, a matched baseline, and an experimental loss for cel-shaded images. Training runs on a Modal L4; preprocessing and COLMAP run on Modal CPU workers. No game engine integration, depth buffer, or labeled camera poses are required.
@@ -23,7 +24,7 @@ modal run --detach modal_app.py --action run --scene wuwa-hud-angle30-v1 \
   --config configs/wuwa-hud-refine-angle-30k.yaml
 ```
 
-Use a new scene and run ID for each attempt. The workflow runs `prepare → reconstruct → train → export → render` in sequence and stops on the first failure. `--action run` uploads the source video to the Modal Volume and starts a billable job. Inspect its progress and failure details via `modal volume get gamefield-data /workflows/wuwa-hud-angle30-v1/splatfacto-hud-30k.json workflow.json`; stage logs and outputs are under `/scenes/<scene>` and `/runs/<scene>/<run-id>`. A running status can remain if the orchestrator is interrupted abruptly; inspect the Modal app logs in that case. Failed workflows do not automatically resume.
+Use a new scene and run ID for each attempt. The workflow runs `prepare → reconstruct → train → export → render`, inserting `texture` after training when `texture.enabled: true`, and stops on unexpected failures. `--action run` uploads the source video to the Modal Volume and starts a billable job. Inspect its progress and failure details via `modal volume get gamefield-data /workflows/wuwa-hud-angle30-v1/splatfacto-hud-30k.json workflow.json`; stage logs and outputs are under `/scenes/<scene>` and `/runs/<scene>/<run-id>`. A running status can remain if the orchestrator is interrupted abruptly; inspect the Modal app logs in that case. Failed workflows do not automatically resume.
 
 On a Linux workstation with the project GPU environment and COLMAP installed, the equivalent local command is:
 
@@ -34,7 +35,7 @@ gamefield run --video wuwa.mp4 --dataset data/wuwa-hud-angle30-v1 \
 
 It records progress in `runs/splatfacto-hud-30k-workflow.json`. Both commands accept `--manual` and `--camera-path`; the optional angle-refinement mode cannot be combined with manual polygons because it re-extracts frames. Separate stage commands remain available for reviewing or debugging intermediate results.
 
-**Status:** local preprocessing, geometry conversion, and loss/gradient tests have been run. Linux GPU dependencies have been resolved and the Modal entry point imports without authentication. The Modal image, COLMAP reconstruction, and GPU training still need an authenticated smoke test and real footage. No reconstruction quality or research improvement is claimed yet.
+**Status:** baseline reconstructions and the texture experiments have run on Modal. Texture reuse has a controlled native-resolution improvement on one Minecraft 2 patch; it has not established broad scene-level improvement. See the [feature guide and findings](docs/texture-refinement.md) for the supported regimes and limitations.
 
 ## 1. Local environment
 

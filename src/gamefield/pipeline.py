@@ -15,6 +15,7 @@ from .config import Config
 from .frames import extract_frames
 from .io import run, write_json
 from .masks import build_masks
+from .texture import active_texture, run_texture
 
 
 def safe_name(name: str) -> str:
@@ -78,6 +79,8 @@ def run_workflow(
         ("export", lambda: produce_artifact("export", run_dir)),
         ("render", lambda: produce_artifact("render", run_dir, camera_path)),
     ]
+    if cfg.texture.enabled:
+        stages.insert(3, ("texture", lambda: run_texture(run_dir, cfg)))
     result = execute_workflow(stages, lambda state: write_json(manifest_path, state))
     return {**result, "manifest": str(manifest_path.resolve()), "run_dir": str(run_dir.resolve())}
 
@@ -212,7 +215,7 @@ def _train_once(dataset: Path, run_dir: Path, cfg: Config) -> dict:
         "command": command,
         "versions": versions,
         "transforms_sha256": hashlib.sha256(transforms.read_bytes()).hexdigest(),
-        "dataset": str(dataset),
+        "dataset": str(dataset.resolve()),
         "status": "running",
     }
     write_json(run_dir / "run.json", manifest)
@@ -227,26 +230,32 @@ def _train_once(dataset: Path, run_dir: Path, cfg: Config) -> dict:
     if len(configs) != 1:
         raise RuntimeError(f"Expected one trained Nerfstudio config, found {len(configs)}")
     manifest.update(
-        status="complete", config_path=str(configs[0]), elapsed_seconds=time.perf_counter() - start
+        status="complete", config_path=str(configs[0].resolve()), elapsed_seconds=time.perf_counter() - start
     )
     write_json(run_dir / "run.json", manifest)
     return manifest
 
 
-def artifact_command(action: str, run_dir: Path, camera_path: Path | None = None) -> list[str]:
+def artifact_command(action: str, run_dir: Path, camera_path: Path | None = None, *, baseline=False) -> list[str]:
     manifest = json.loads((run_dir / "run.json").read_text())
     if manifest["status"] != "complete":
         raise ValueError("Training has not completed; inspect train.log")
     config = manifest["config_path"]
+    if not baseline:
+        texture = active_texture(run_dir)
+        if texture is not None:
+            config = texture["config_path"]
+        elif manifest.get("configuration", {}).get("texture", {}).get("enabled", False):
+            raise ValueError("Texture stage is enabled but missing; run gamefield texture before exporting/rendering")
     if action == "evaluate":
         return [
             "ns-eval",
             "--load-config",
             config,
             "--output-path",
-            str(run_dir / "metrics.json"),
+            str(run_dir / ("metrics-baseline.json" if baseline else "metrics.json")),
             "--render-output-path",
-            str(run_dir / "evaluation"),
+            str(run_dir / ("evaluation-baseline" if baseline else "evaluation")),
         ]
     if action == "export":
         return [
@@ -255,7 +264,7 @@ def artifact_command(action: str, run_dir: Path, camera_path: Path | None = None
             "--load-config",
             config,
             "--output-dir",
-            str(run_dir / "export"),
+            str(run_dir / ("export-baseline" if baseline else "export")),
         ]
     if action == "render":
         if camera_path:
@@ -267,7 +276,7 @@ def artifact_command(action: str, run_dir: Path, camera_path: Path | None = None
                 "--camera-path-filename",
                 str(camera_path),
                 "--output-path",
-                str(run_dir / "flythrough.mp4"),
+                str(run_dir / ("flythrough-baseline.mp4" if baseline else "flythrough.mp4")),
             ]
         return [
             "ns-render",
@@ -279,12 +288,19 @@ def artifact_command(action: str, run_dir: Path, camera_path: Path | None = None
             "--interpolation-steps",
             "8",
             "--output-path",
-            str(run_dir / "flythrough.mp4"),
+            str(run_dir / ("flythrough-baseline.mp4" if baseline else "flythrough.mp4")),
         ]
     raise ValueError(f"Unknown artifact action: {action}")
 
 
-def produce_artifact(action: str, run_dir: Path, camera_path: Path | None = None):
-    command = artifact_command(action, run_dir, camera_path)
+def produce_artifact(action: str, run_dir: Path, camera_path: Path | None = None, *, baseline=False):
+    command = artifact_command(action, run_dir, camera_path, baseline=baseline)
+    texture = None if baseline else active_texture(run_dir)
+    if action == "export" and texture is not None:
+        target = run_dir/"export"/"splat.ply"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(texture["ply_path"], target)
+        return {"action": action, "run_dir": str(run_dir), "ply_path": str(target),
+                "texture_status": texture["status"], "texture_method": texture["method"]}
     run(command, run_dir / f"{action}.log")
     return {"action": action, "run_dir": str(run_dir)}

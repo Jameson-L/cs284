@@ -8,7 +8,7 @@ from .editor import make_editor
 from .frames import extract_frames
 from .masks import build_masks
 from .materials import RepeatConfig, write_repeat_report
-from .pipeline import prepare, produce_artifact, run_workflow, train
+from .pipeline import prepare, produce_artifact, run_texture, run_workflow, train
 
 
 def main():
@@ -27,6 +27,7 @@ def main():
     for name in ("evaluate", "render", "export"):
         cmd = sub.add_parser(name)
         cmd.add_argument("--run-dir", type=Path, required=True)
+        cmd.add_argument("--baseline", action="store_true", help="Use the original checkpoint instead of an active texture result")
         if name == "render":
             cmd.add_argument("--camera-path", type=Path)
     editor = sub.add_parser("mask-editor")
@@ -45,6 +46,10 @@ def main():
     repeats.add_argument("--patch-size", type=int, default=80)
     repeats.add_argument("--max-pairs", type=int, default=12)
     repeats.add_argument("--max-proposals", type=int, default=700)
+    texture = sub.add_parser("texture", help="Refine repeated textures in an existing completed run")
+    texture.add_argument("--run-dir", type=Path, required=True)
+    texture.add_argument("--config", type=Path, required=True)
+    texture.add_argument("--output", type=Path, help="Fresh output directory; defaults to RUN/texture/METHOD")
     args = parser.parse_args()
     cfg = load_config(getattr(args, "config", None))
     try:
@@ -62,6 +67,8 @@ def main():
         elif args.command == "run":
             result = run_workflow(args.video, args.dataset, args.run_dir, cfg, args.manual,
                                   args.camera_path)
+        elif args.command == "texture":
+            result = run_texture(args.run_dir, cfg, args.output)
         elif args.command == "mask-editor":
             make_editor(args.image, args.output)
             result = {"editor": str(args.output.resolve())}
@@ -72,7 +79,7 @@ def main():
             ))
         else:
             result = produce_artifact(
-                args.command, args.run_dir, getattr(args, "camera_path", None)
+                args.command, args.run_dir, getattr(args, "camera_path", None), baseline=args.baseline
             )
     except (ValueError, FileNotFoundError, FileExistsError, RuntimeError) as exc:
         parser.exit(1, f"Error: {exc}\n")

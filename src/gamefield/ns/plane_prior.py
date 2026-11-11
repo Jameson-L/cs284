@@ -8,19 +8,22 @@ import torch
 
 from gamefield.io import save_image, write_json
 from gamefield.ns.quad_prior import world_grid
-from gamefield.ns.texture_prior import PriorScene, sampling_scale
+from gamefield.ns.texture_prior import SCENE, SOURCE_RUN, PriorScene, sampling_scale
 from gamefield.plane_textures import dominant_planes, planar_grid, repeated_atlas_patches
 from gamefield.texture_prior import correlation, detail_correlation, pixel_visible, sample_at
 
 
 def discover_planar_repeats(output, frames=24, maximum_planes=8, maximum_records=32,
-                            maximum_per_plane=8, atlas_reference=None):
+                            maximum_per_plane=8, atlas_reference=None, scene=SCENE, source_run=SOURCE_RUN, data=None,
+                            atlas_size=896, build_atlases_only=False):
     output = Path(output)
     if output.exists():
         raise FileExistsError(output)
     output.mkdir(parents=True)
-    data = PriorScene()
-    cloud = data.manager.train_dataparser_outputs.metadata["points3D_xyz"].cpu().numpy()
+    data = data if data is not None else PriorScene(scene, source_run)
+    scene, source_run = data.scene, data.source_run
+    points = data.manager.train_dataparser_outputs.metadata.get("points3D_xyz")
+    cloud = points.cpu().numpy() if points is not None else np.empty((0, 3), np.float32)
     planes = dominant_planes(cloud, maximum=maximum_planes)
     atlases = []
     if atlas_reference:
@@ -30,7 +33,7 @@ def discover_planar_repeats(output, frames=24, maximum_planes=8, maximum_records
         atlases = [dict(np.load(p)) for p in files]
     else:
         for plane in planes:
-            world, mask = planar_grid(plane)
+            world, mask = planar_grid(plane, maximum_size=atlas_size)
             h, w = mask.shape
             atlases.append({"world": world, "mask": mask, "rgb": np.zeros((h, w, 3), np.float32),
                             "quality": np.zeros((h, w), np.float32), "view": np.full((h, w), -1, int)})
@@ -64,7 +67,7 @@ def discover_planar_repeats(output, frames=24, maximum_planes=8, maximum_records
         save_image(output/f"atlas-{plane_id:02d}.png",
                    cv2.cvtColor((atlas["rgb"].clip(0, 1)*255).astype(np.uint8), cv2.COLOR_RGB2BGR))
         save_image(output/f"atlas-{plane_id:02d}-mask.png", support.astype(np.uint8)*255)
-        proposals = repeated_atlas_patches(atlas["rgb"], support, atlas["quality"])
+        proposals = [] if build_atlases_only else repeated_atlas_patches(atlas["rgb"], support, atlas["quality"])
         print(f"Plane {plane_id}: {len(planes[plane_id]['points'])} sparse points, "
               f"{support.mean():.3f} supported, {len(proposals)} repeats", flush=True)
         for proposal in proposals:
@@ -118,6 +121,7 @@ def discover_planar_repeats(output, frames=24, maximum_planes=8, maximum_records
         if len(records) >= maximum_records:
             break
     write_json(output/"surface_matches.json", {"verified": records, "diagnostics": diagnostics,
+               "scene": scene, "source_run": source_run,
                "configuration": {"frames": frames, "maximum_planes": maximum_planes},
                "protocol": "Fixed COLMAP planes; disjoint equal-metric texture patches; two-view verification; train only."})
     return {"output": str(output), "verified": len(records), "planes": len(planes)}

@@ -8,7 +8,7 @@ import numpy as np
 import torch
 
 from gamefield.io import save_image, write_json
-from gamefield.ns.texture_prior import PriorScene, sampling_scale
+from gamefield.ns.texture_prior import SCENE, SOURCE_RUN, PriorScene, sampling_scale
 from gamefield.quad_textures import (
     discover_quads,
     rectangle_plane,
@@ -33,13 +33,16 @@ def world_grid(corners, size):
             + (1-u)[..., None]*v[..., None]*corners[3]).astype(np.float32)
 
 
-def discover_quad_instances(output, frames=48, minimum_correlation=.88, maximum_records=32):
+def discover_quad_instances(output, frames=48, minimum_correlation=.88, maximum_records=32,
+                            scene=SCENE, source_run=SOURCE_RUN, data=None):
     output = Path(output)
     if output.exists():
         raise FileExistsError(output)
     output.mkdir(parents=True)
-    data = PriorScene()
-    cloud = data.manager.train_dataparser_outputs.metadata["points3D_xyz"].cpu().numpy()
+    data = data if data is not None else PriorScene(scene, source_run)
+    scene, source_run = data.scene, data.source_run
+    points = data.manager.train_dataparser_outputs.metadata.get("points3D_xyz")
+    cloud = points.cpu().numpy() if points is not None else np.empty((0, 3), np.float32)
     views = {}
 
     def get_view(index):
@@ -156,6 +159,7 @@ def discover_quad_instances(output, frames=48, minimum_correlation=.88, maximum_
         if len(records) >= maximum_records:
             break
     write_json(output/"surface_matches.json", {"verified": records, "rejections": dict(rejected),
+               "scene": scene, "source_run": source_run,
                "configuration": {"frames": frames, "minimum_correlation": minimum_correlation},
                "assumption": "repeated planar templates with identical metric shape and parallel orientation"})
     return {"output": str(output), "verified_templates": len(records), "rejections": dict(rejected)}

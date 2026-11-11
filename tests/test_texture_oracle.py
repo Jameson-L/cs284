@@ -3,8 +3,27 @@ import pytest
 
 pytest.importorskip("torch")
 
-from gamefield.ns.native_prior_eval import texture_oracle
+from gamefield.ns.native_prior_eval import texture_oracle, verify_evaluation_filenames
+from gamefield.ns.texture_prior import SCENE, SOURCE_RUN, artifact_scene
 from gamefield.texture_prior import pixel_intersect
+
+
+def test_scene_identity_is_explicit_for_new_artifacts_and_legacy_is_minecraft2():
+    assert artifact_scene({}) == (SCENE, SOURCE_RUN)
+    assert artifact_scene({'scene': 'minecraft3', 'source_run': 'stock'}) == ('minecraft3', 'stock')
+    with pytest.raises(ValueError, match='both scene and source_run'):
+        artifact_scene({'scene': 'minecraft3'})
+
+
+def test_final_test_split_cannot_silently_reuse_validation_images():
+    manifest = {'train_filenames': ['images/a.png'], 'val_filenames': ['images/b.png'],
+                'test_filenames': ['images/c.png']}
+    verify_evaluation_filenames(manifest, 'test', ['/data/images/c.png'])
+    with pytest.raises(ValueError, match='declared split'):
+        verify_evaluation_filenames(manifest, 'test', ['/data/images/b.png'])
+    manifest['test_filenames'] = ['images/a.png']
+    with pytest.raises(ValueError, match='overlaps'):
+        verify_evaluation_filenames(manifest, 'test', ['/data/images/a.png'])
 
 
 def test_texture_diagnostic_preserves_identical_signal_and_off_surface_pixels():

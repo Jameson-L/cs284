@@ -9,7 +9,7 @@ import torch
 
 from gamefield.io import save_image, write_json
 from gamefield.losses import masked_mean
-from gamefield.ns.texture_prior import PriorScene
+from gamefield.ns.texture_prior import PriorScene, artifact_scene
 from gamefield.texture_prior import (
     build_prior_candidates,
     pixel_intersect,
@@ -18,6 +18,20 @@ from gamefield.texture_prior import (
     plane_depth_allowance,
     sample_at,
 )
+
+
+def verify_evaluation_filenames(manifest, split, filenames):
+    """Prevent a final-test run from accidentally evaluating validation again."""
+    if split not in ("val", "test"):
+        raise ValueError("Unknown evaluation split")
+    expected = [Path(p).name for p in manifest.get(split+"_filenames", [])]
+    actual = [Path(p).name for p in filenames]
+    if not expected or actual != expected:
+        raise ValueError("Loaded evaluation images do not match the declared split")
+    other = "val" if split == "test" else "test"
+    forbidden = {Path(p).name for p in manifest.get("train_filenames", [])+manifest.get(other+"_filenames", [])}
+    if forbidden.intersection(actual):
+        raise ValueError("Evaluation split overlaps training or the other evaluation split")
 
 
 def test_texture_signal(output, audit, candidate_options=None, local_depth_tolerance=.1):
@@ -81,17 +95,22 @@ def texture_oracle(baseline, charts, k, pose, mode):
     return result.clip(0, 1)
 
 
-def evaluate_native(output, experiment="spectral-content-ablation-v6", oracle=False, oracle_options=None):
-    """No training or parameter selection; validation RGB only, exact frame IDs.
+def evaluate_native(output, experiment="spectral-content-ablation-v6", oracle=False, oracle_options=None,
+                    evaluation_split="val", use_ply=False, experiment_path=None):
+    """No training or parameter selection; exact frames from a declared split.
 
-    Native validation was specified before reading its pixels/scores. All arms
-    retain their original 1280-pixel training and fixed original geometry.
+    Native validation was specified before reading its pixels/scores. Training
+    uses 1280-pixel images; this loads each saved reconstruction without fitting
+    it and scales only the evaluation intrinsics to the original video size.
+    Receiving regions and visibility are fixed from the original checkpoint.
     """
     output = Path(output)
+    if evaluation_split == "test" and oracle:
+        raise ValueError("Final test is for fixed exported reconstructions, not diagnostic targets")
     if output.exists():
         raise FileExistsError(output)
     output.mkdir(parents=True)
-    source = Path("/data/texture_prior")/experiment
+    source = Path(experiment_path) if experiment_path is not None else Path("/data/texture_prior")/experiment
     report = json.loads((source/"prior_report.json").read_text())
     if oracle_options and not oracle:
         raise ValueError("Candidate changes are allowed only in the explicit texture diagnostic")
@@ -110,15 +129,24 @@ def evaluate_native(output, experiment="spectral-content-ablation-v6", oracle=Fa
         candidates = [c for c in candidates if chart_key(c["metadata"]) in chosen]
         if len(candidates) != len(chosen):
             raise ValueError("Native evaluation chart support differs from the saved experiment")
-    data = PriorScene()
-    root = Path("/data/scenes")/data.scene
-    frame_map = {f["file"]: f for f in json.loads((root/"frames.json").read_text())["frames"]}
+    scene, source_run = artifact_scene(report)
+    data = PriorScene(scene, source_run, evaluation_split=evaluation_split, run_dir=report.get("source_run_dir"))
+    root = data.dataset_path
+    frame_manifest = json.loads((root/"frames.json").read_text())
+    frame_map = {f["file"]: f for f in frame_manifest["frames"]}
     filenames = data.manager.eval_dataset.image_filenames
+    verify_evaluation_filenames(json.loads((root/"transforms.json").read_text()), evaluation_split, filenames)
     wanted = {frame_map[p.name]["source_index"]: i for i, p in enumerate(filenames)}
     original = {k: v.detach().clone() for k, v in data.model.gauss_params.items()}
     arms = {"baseline": original}
+    background_verified = {}
     for label in ([] if oracle else report["results"]):
-        if (source/f"{label}-parameters.npz").exists():
+        if use_ply:
+            from gamefield.gaussian_ply import read_gaussian_ply
+
+            saved = read_gaussian_ply(source/f"{label}.ply")
+            values = {k: torch.as_tensor(saved[k], device=data.device) for k in original}
+        elif (source/f"{label}-parameters.npz").exists():
             saved = np.load(source/f"{label}-parameters.npz")
             values = {k: torch.as_tensor(saved[k], device=data.device) for k in original}
         else:
@@ -127,6 +155,14 @@ def evaluate_native(output, experiment="spectral-content-ablation-v6", oracle=Fa
                 raise ValueError("Missing full parameters for a changed Gaussian basis")
             values = dict(original, features_dc=dc)
         arms[label] = values
+        group = report.get("group", {})
+        if "source_indices" in group and "receiver_indices" in group:
+            removed = np.union1d(group["source_indices"], group["receiver_indices"])
+            retained = np.setdiff1d(np.arange(len(original["means"])), removed)
+            retained = torch.as_tensor(retained, device=data.device)
+            if any(not torch.equal(values[k][:len(retained)], v[retained]) for k, v in original.items()):
+                raise ValueError("Export changed Gaussian parameters outside the selected template instances")
+            background_verified[label] = True
     if oracle:
         arms.update({name: None for name in ("oracle_repeat_band", "oracle_self_band", "oracle_repeat_full", "oracle_self_full")})
 
@@ -134,7 +170,14 @@ def evaluate_native(output, experiment="spectral-content-ablation-v6", oracle=Fa
         data.model.gauss_params = torch.nn.ParameterDict({k: torch.nn.Parameter(v, requires_grad=False)
                                                          for k, v in values.items()})
     rows = {name: [] for name in arms}
-    cap = cv2.VideoCapture(str(root/"source_video.mov"))
+    video = root/Path(frame_manifest.get("source", "source_video.mov")).name
+    if not video.is_file():
+        retained = sorted(root.glob("source_video.*"))
+        if len(retained) == 1:
+            video = retained[0]
+    if not video.is_file():
+        raise FileNotFoundError("Native evaluation requires the retained source video in the checkpoint dataset")
+    cap = cv2.VideoCapture(str(video))
     alignment = []
     index = 0
     try:
@@ -147,7 +190,7 @@ def evaluate_native(output, experiment="spectral-content-ablation-v6", oracle=Fa
             if source_index not in wanted:
                 continue
             i = wanted[source_index]
-            low, valid_low = data.batch(i, "val")
+            low, valid_low = data.batch(i, evaluation_split)
             height, width = frame.shape[:2]
             small = cv2.cvtColor(cv2.resize(frame, (low.shape[1], low.shape[0]),
                                             interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB)/255.
@@ -160,7 +203,7 @@ def evaluate_native(output, experiment="spectral-content-ablation-v6", oracle=Fa
             mask = cv2.resize(valid_low[..., 0].cpu().numpy(), (width, height),
                               interpolation=cv2.INTER_NEAREST)
             valid = torch.as_tensor(mask[..., None], device=data.device)
-            camera = data.camera(i, "val")
+            camera = data.camera(i, evaluation_split)
             sx, sy = width/int(camera.width), height/int(camera.height)
             camera.fx = camera.fx*sx; camera.cx = camera.cx*sx
             camera.fy = camera.fy*sy; camera.cy = camera.cy*sy
@@ -229,7 +272,7 @@ def evaluate_native(output, experiment="spectral-content-ablation-v6", oracle=Fa
                         crop = prediction[y0:y1, x0:x1].clamp(0, 1).cpu().numpy()
                         save_image(output/f"{label}-{i:03d}.png",
                                    cv2.cvtColor((crop*255).astype(np.uint8), cv2.COLOR_RGB2BGR))
-            print(f"Native validation {i}: {width}x{height}, {int(roi_t.sum())} ROI pixels", flush=True)
+            print(f"Native {evaluation_split} {i}: {width}x{height}, {int(roi_t.sum())} ROI pixels", flush=True)
     finally:
         cap.release()
     summary = {}
@@ -239,10 +282,13 @@ def evaluate_native(output, experiment="spectral-content-ablation-v6", oracle=Fa
                          "roi_psnr": float(np.mean([r["roi_psnr"] for r in local])) if local else None,
                          "roi_pooled_mse": float(np.average([r["roi_mse"] for r in local],
                                                             weights=[r["roi_pixels"] for r in local])) if local else None}
-    write_json(output/"native_report.json", {"experiment": experiment, "summary": summary,
-               "metrics": rows, "frame_alignment": alignment, "test_views_read": False,
+    write_json(output/"native_report.json", {"experiment": experiment, "scene": scene, "source_run": source_run, "summary": summary,
+               "metrics": rows, "frame_alignment": alignment, "test_views_read": evaluation_split == "test",
+               "evaluation_split": evaluation_split, "evaluated_filenames": [p.name for p in filenames],
+               "rendered_exported_ply": use_ply,
+               "frozen_background_verified": background_verified,
                "oracle_diagnostic_only": oracle,
                "candidate_options": candidate_options,
-               "protocol": "Exact native source validation frames; training stays 1280x803; "
+               "protocol": f"Exact native source {evaluation_split} frames; training stays 1280x803; "
                            "fixed baseline-depth ROI and existing arms; native RGB never used to fit."})
     return {"output": str(output), "summary": summary}

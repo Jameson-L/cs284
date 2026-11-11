@@ -56,8 +56,10 @@ def worker(action: str, run_id: str, options: dict):
             from gamefield.ns.surface_refine import run_surface_pilot
             from gamefield.ns.texture_prior import SCENE, SOURCE_RUN
 
-            manifest = json.loads((Path("/data/runs")/SCENE/SOURCE_RUN/"run.json").read_text())
-            result = run_surface_pilot(Path(manifest["config_path"]), Path("/data/scenes")/SCENE,
+            scene = options.pop("scene", SCENE)
+            source_run = options.pop("source_run", SOURCE_RUN)
+            manifest = json.loads((Path("/data/runs")/scene/source_run/"run.json").read_text())
+            result = run_surface_pilot(Path(manifest["config_path"]), Path("/data/scenes")/scene,
                                        output, discovery_only=True, **options)
         elif action == "quad_discover":
             from gamefield.ns.quad_prior import discover_quad_instances
@@ -91,6 +93,47 @@ def worker(action: str, run_id: str, options: dict):
             from gamefield.ns.texture_ownership import audit_primitive_ownership
 
             result = audit_primitive_ownership(output, **options)
+        elif action == "scene_geometry":
+            from gamefield.ns.texture_ownership import diagnose_scene_geometry
+
+            result = diagnose_scene_geometry(output, **options)
+        elif action == "shared_template":
+            from gamefield.ns.shared_template import run_shared_template
+
+            result = run_shared_template(output, **options)
+        elif action == "final_template_test":
+            from gamefield.ns.shared_template import evaluate_frozen_templates
+
+            result = evaluate_frozen_templates(output, **options)
+        elif action == "pipeline_texture":
+            # Test the public pipeline through the unchanged session budget.
+            # A read-only checkpoint reference keeps production artifacts intact.
+            import shutil
+
+            from gamefield.config import config_from_dict
+            from gamefield.pipeline import artifact_command, produce_artifact
+            from gamefield.texture import run_texture
+
+            source = Path(options["source_run_dir"])
+            reference = output/"source-reference"
+            reference.mkdir(parents=True)
+            shutil.copyfile(source/"run.json", reference/"run.json")
+            cfg = config_from_dict({"texture": options["texture"]})
+            result = run_texture(reference, cfg, output/"result")
+            result["export_check"] = produce_artifact("export", reference)
+            result["render_command"] = artifact_command("render", reference)
+            result["evaluation_command"] = artifact_command("evaluate", reference)
+            if options.get("native_validation") and result["status"] == "complete":
+                from gamefield.ns.native_prior_eval import evaluate_native
+
+                result["native_validation"] = evaluate_native(output/"native-validation", experiment=run_id,
+                    experiment_path=result["fit_path"], use_ply=True, evaluation_split="val")
+            from gamefield.io import write_json
+
+            result = {key: result[key] for key in (
+                "status", "method", "methods", "output", "reload_max_rgb_error", "export_check",
+                "render_command", "evaluation_command", "native_validation") if key in result}
+            write_json(output/"integration.json", result)
         else:
             raise ValueError("Unknown experiment action")
         status = "complete"
@@ -115,7 +158,7 @@ def main(action: str = "audit", run_id: str = "observation-audit-v1", options_js
     from gamefield.pipeline import safe_name
 
     safe_name(run_id)
-    if action not in ("audit", "discover", "quad_discover", "plane_discover", "refine", "evaluate_native", "signal", "hybrid", "geometry", "ownership", "budget"):
+    if action not in ("audit", "discover", "quad_discover", "plane_discover", "refine", "evaluate_native", "signal", "hybrid", "geometry", "ownership", "scene_geometry", "shared_template", "final_template_test", "pipeline_texture", "budget"):
         raise ValueError("Unknown budgeted action")
     state = budget.get("state")
     if state is None:

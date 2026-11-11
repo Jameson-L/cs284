@@ -1,8 +1,11 @@
 # Current goal: reconstruction improvement from repeated textures
 
-**Stopped at the user's request.** The persistent goal is paused, not achieved.
-No experimental PLY is accepted as an improvement. The final overview is in
-`repeated-texture-postmortem.md`; entries below preserve the experiment history.
+**Historical donor-transfer experiments stopped at the user's request.** The
+user subsequently resumed with a joint shared-template approach, recorded in
+`shared-template-goal.md`, under the same cumulative $20 cap. The persistent
+goal API still shows the older paused objective because it cannot edit/resume
+it. No experimental PLY is accepted as an improvement. The earlier overview is
+in `repeated-texture-postmortem.md`; entries below preserve that history.
 
 Develop an automatic repeated-texture prior that improves Minecraft 2 Gaussian
 reconstruction, with unchanged masking and ordinary PLY output. No manual asset
@@ -430,3 +433,15 @@ At stopping: 38 budgeted Modal invocations (including failed workers), $8.434043
 conservative completed worker charges since the $20 instruction, $3 overhead
 reserve, no running workers. The 16 final test views remain unused. The latest
 full suite passed 113 tests with six existing Modal local-execution warnings.
+
+## Resumed joint-template experiment
+
+The resumed experiment and revised objective are recorded in
+`shared-template-goal.md`, with full methods, controlled results and artifacts in
+`shared-template-results.md`. Unlike the earlier donor-image losses and flattened
+layout transfer, it retains and jointly refines a detailed Gaussian template in
+the actual renderer. Frozen native test results establish a positive local
+donor-reuse result beyond equal-count receiver-only refinement and a phase-shifted
+layout control. Continued sharing adds no substantial benefit over independently
+refined donor copies. The result is limited to one automatically selected patch;
+the earlier negative experiments above remain unchanged historical results.

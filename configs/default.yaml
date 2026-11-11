@@ -52,3 +52,9 @@ train:
   disagreement_checkpoints: 2
   disagreement_min_frames: 3
   disagreement_closing_pixels: 2
+
+# Optional post-training Gaussian template reuse; see docs/texture-refinement.md.
+texture:
+  enabled: false
+  method: independent_template
+  compare_methods: []

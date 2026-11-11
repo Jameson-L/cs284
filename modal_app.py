@@ -116,8 +116,8 @@ def cpu_stage(
     timeout=14400,
     max_containers=1,
 )
-def gpu_stage(action: str, scene: str, run_id: str, config: dict, camera_file: str = ""):
-    from gamefield.pipeline import produce_artifact, train
+def gpu_stage(action: str, scene: str, run_id: str, config: dict, camera_file: str = "", baseline: bool = False):
+    from gamefield.pipeline import produce_artifact, run_texture, train
 
     volume.reload()
     cfg = config_from_dict(config)
@@ -126,6 +126,8 @@ def gpu_stage(action: str, scene: str, run_id: str, config: dict, camera_file: s
     try:
         if action == "train":
             return train(dataset, run_dir, cfg)
+        if action == "texture":
+            return run_texture(run_dir, cfg)
         if action == "smoke":
             import subprocess
 
@@ -159,7 +161,7 @@ def gpu_stage(action: str, scene: str, run_id: str, config: dict, camera_file: s
                 "gsplat": gsplat.__version__,
                 "rasterizer": "passed",
             }
-        return produce_artifact(action, run_dir, Path(camera_file) if camera_file else None)
+        return produce_artifact(action, run_dir, Path(camera_file) if camera_file else None, baseline=baseline)
     finally:
         volume.commit()
 
@@ -210,6 +212,8 @@ def full_workflow(
         ("export", lambda: gpu_stage.remote("export", scene, run_id, config)),
         ("render", lambda: gpu_stage.remote("render", scene, run_id, config, camera_file)),
     ]
+    if cfg.texture.enabled:
+        stages.insert(3, ("texture", lambda: gpu_stage.remote("texture", scene, run_id, config)))
     result = execute_workflow(stages, save)
     return {**result, "scene": scene, "run_id": run_id, "manifest": str(manifest_path)}
 
@@ -226,8 +230,9 @@ def main(
     camera_path: str = "",
     method: str = "",
     iterations: int = 0,
+    baseline: bool = False,
 ):
-    """Actions: run, prepare, upload, reconstruct, train, evaluate, render, export, smoke.
+    """Actions: run, prepare, upload, reconstruct, train, texture, evaluate, render, export, smoke.
 
     prepare uploads a video and prepares frames/masks on CPU. upload instead sends
     an already prepared local dataset. GPU training and artifacts are separate jobs.
@@ -243,6 +248,8 @@ def main(
     if iterations:
         cfg.train.iterations = iterations
     cfg.validate()
+    if baseline and action not in {"evaluate", "render", "export"}:
+        raise ValueError("--baseline is only valid for evaluate, render or export")
     if action == "upload":
         local = Path(dataset)
         if not dataset or not (local / "mask_report.json").is_file():
@@ -289,7 +296,7 @@ def main(
         # necessary when launching through `modal run --detach`.
         call = cpu_stage.spawn(action, scene, cfg.to_dict())
         result = {"function_call_id": call.object_id, "scene": scene, "status": "submitted"}
-    elif action in {"train", "evaluate", "render", "export", "smoke"}:
+    elif action in {"train", "texture", "evaluate", "render", "export", "smoke"}:
         remote_camera = ""
         if camera_path:
             if action != "render":
@@ -303,10 +310,11 @@ def main(
             run_id,
             cfg.to_dict(),
             str(MOUNT) + remote_camera if remote_camera else "",
+            baseline,
         )
         # GPU training and artifact generation can outlive the local CLI. Spawn
         # them so detaching does not cancel a queued request.
-        if action in {"train", "evaluate", "render", "export"}:
+        if action in {"train", "texture", "evaluate", "render", "export"}:
             call = gpu_stage.spawn(*arguments)
             result = {
                 "function_call_id": call.object_id,
@@ -318,6 +326,6 @@ def main(
             result = gpu_stage.remote(*arguments)
     else:
         raise ValueError(
-            "Unknown action; use run/prepare/upload/reconstruct/train/evaluate/render/export/smoke"
+            "Unknown action; use run/prepare/upload/reconstruct/train/texture/evaluate/render/export/smoke"
         )
     print(json.dumps(result, indent=2))
