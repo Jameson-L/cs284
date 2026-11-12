@@ -47,10 +47,10 @@ def test_bad_config_and_path_rejected():
         config_from_dict({"sfm": {"max_pose_rotation_deg": 180}})
 
 
-def test_splatfacto_can_refine_poses(tmp_path):
+def test_splatfacto_uses_fixed_colmap_poses_by_default(tmp_path):
     cfg = Config()
     command = training_command(tmp_path, tmp_path / "run", cfg)
-    assert command[command.index("--pipeline.model.camera-optimizer.mode") + 1] == "SO3xR3"
+    assert command[command.index("--pipeline.model.camera-optimizer.mode") + 1] == "off"
 
 
 @pytest.mark.parametrize("failure", ["prepare", "reconstruct", "train", "export", "render"])

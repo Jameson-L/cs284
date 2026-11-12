@@ -171,7 +171,7 @@ class TrainConfig:
     method: str = "splatfacto"
     iterations: int = 30000
     seed: int = 42
-    refine_poses: bool = True
+    refine_poses: bool = False
     disagreement_refinement: bool = False
     preliminary_iterations: int = 5000
     disagreement_threshold: float = 0.15

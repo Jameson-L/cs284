@@ -41,7 +41,7 @@ train:
   method: splatfacto
   iterations: 30000
   seed: 42
-  refine_poses: true
+  refine_poses: false
   disagreement_refinement: false
   preliminary_iterations: 5000
   disagreement_threshold: 0.15  # mean absolute RGB error, range 0–1
