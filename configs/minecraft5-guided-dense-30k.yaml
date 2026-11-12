@@ -1,0 +1,37 @@
+# Minecraft 5: broad-to-dense COLMAP, with no model-based HUD refinement.
+extract:
+  fps: 4.0
+  max_frames: 300
+  max_width: 1280
+mask:
+  mode: auto
+  temporal_std_threshold: 0.04
+  edge_persistence: 0.65
+  candidate_edge_persistence: 0.35
+  border_fraction: 0.30
+  center_radius: 0.09
+  candidate_dilation_pixels: 20
+  foreground_sample_count: 32
+  foreground_analysis_width: 256
+  foreground_shift_radius: 14
+  foreground_patch_size: 13
+  foreground_min_motion_pixels: 1.0
+  foreground_score_quantile: 0.78
+  foreground_minimum_score: 0.22
+  foreground_dilation_pixels: 4
+  foreground_component_min_area: 24
+sfm:
+  matcher: sequential
+  overlap: 15
+  guided_matching: true
+  sift_matching_max_ratio: 0.75
+  min_registered_fraction: 0.20
+  max_pose_rotation_deg: 30
+train:
+  method: splatfacto
+  iterations: 30000
+  seed: 42
+  disagreement_refinement: false
+texture:
+  enabled: true
+  method: shared_material
