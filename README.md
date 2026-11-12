@@ -49,6 +49,8 @@ broad COLMAP -> preliminary splat -> refined mask -> COLMAP -> final splat
 
 With both options enabled, it runs broad and dense COLMAP before and after refinement. The refined pass may recover useful features, but should be compared against the conservative mask using pose reports and renders.
 
+The full masking regimes, refinement decision, and diagnostics are described in [docs/ui-masking.md](docs/ui-masking.md). The COLMAP setup and broad-to-dense pose-track selection are described in [docs/coarse-to-fine-colmap.md](docs/coarse-to-fine-colmap.md).
+
 ## Texture refinement
 
 Enable `texture.enabled` after a completed reconstruction. The stage discovers repeated material from the reconstruction, applies the selected method, and writes a standard PLY. It is optional: when no reliable matches are found, the original reconstruction remains available.
