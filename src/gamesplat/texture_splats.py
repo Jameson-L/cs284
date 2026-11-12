@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 import torch
 
-from gamefield.surface_materials import SurfaceParameters, quaternion_matrix
+from gamesplat.surface_materials import SurfaceParameters, quaternion_matrix
 
 
 class HybridTextureParameters(SurfaceParameters):

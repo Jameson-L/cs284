@@ -3,8 +3,8 @@ import json
 import cv2
 import numpy as np
 
-from gamefield.plane_textures import dominant_planes, repeated_atlas_patches
-from gamefield.texture_prior import sample_at
+from gamesplat.plane_textures import dominant_planes, repeated_atlas_patches
+from gamesplat.texture_prior import sample_at
 
 
 def test_plane_sampling_handles_more_than_opencv_short_limit_points():

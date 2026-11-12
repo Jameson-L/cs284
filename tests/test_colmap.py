@@ -3,7 +3,7 @@ import json
 import numpy as np
 import pytest
 
-from gamefield.colmap import (
+from gamesplat.colmap import (
     camera_to_world,
     export_dataset,
     read_images,
@@ -11,7 +11,7 @@ from gamefield.colmap import (
     select_best_pose_component,
     select_smooth_pose_segment,
 )
-from gamefield.config import Config, SfMConfig
+from gamesplat.config import Config, SfMConfig
 
 
 def test_guided_matching_settings_are_validated():
@@ -140,9 +140,9 @@ def test_dense_reconstruction_records_broad_then_dense_passes(tmp_path, monkeypa
         calls.append(kwargs.get("root_name", "colmap"))
         return {"registered_images": 8, "selected_images": 6}
 
-    monkeypatch.setattr("gamefield.colmap._reconstruct_once", fake_once)
+    monkeypatch.setattr("gamesplat.colmap._reconstruct_once", fake_once)
     monkeypatch.setattr(
-        "gamefield.colmap._refine_from_pose_track",
+        "gamesplat.colmap._refine_from_pose_track",
         lambda dataset, config, policy: {"enabled": True, "mask_policy": policy},
     )
     reconstruct(tmp_path, cfg)

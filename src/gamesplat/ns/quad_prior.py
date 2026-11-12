@@ -7,16 +7,16 @@ import cv2
 import numpy as np
 import torch
 
-from gamefield.io import save_image, write_json
-from gamefield.ns.texture_prior import PriorScene, sampling_scale
-from gamefield.quad_textures import (
+from gamesplat.io import save_image, write_json
+from gamesplat.ns.texture_prior import PriorScene, sampling_scale
+from gamesplat.quad_textures import (
     discover_quads,
     rectangle_plane,
     repeated_quads,
     translated_instance,
 )
-from gamefield.surface_materials import sparse_patch_plane
-from gamefield.texture_prior import (
+from gamesplat.surface_materials import sparse_patch_plane
+from gamesplat.texture_prior import (
     correlation,
     pixel_intersect,
     pixel_project,

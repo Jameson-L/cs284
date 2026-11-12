@@ -3,7 +3,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from gamefield.shared_template import InstancedGaussianParameters, quaternion_rotation
+from gamesplat.shared_template import InstancedGaussianParameters, quaternion_rotation
 
 
 def template_scene(shared=True, independent_harmonics=False, independent_geometry=False, sh_count=15, **kwargs):

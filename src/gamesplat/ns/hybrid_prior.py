@@ -7,13 +7,13 @@ import cv2
 import numpy as np
 import torch
 
-from gamefield.hybrid_texture import choose_patch_route, compose_hybrid, retained_indices
-from gamefield.io import write_json
-from gamefield.metrics import image_metrics
-from gamefield.ns.donor_layout import patch_frame
-from gamefield.ns.material_refine import export_ply
-from gamefield.ns.texture_prior import PriorScene, crop_camera
-from gamefield.texture_prior import (
+from gamesplat.hybrid_texture import choose_patch_route, compose_hybrid, retained_indices
+from gamesplat.io import write_json
+from gamesplat.metrics import image_metrics
+from gamesplat.ns.donor_layout import patch_frame
+from gamesplat.ns.material_refine import export_ply
+from gamesplat.ns.texture_prior import PriorScene, crop_camera
+from gamesplat.texture_prior import (
     build_prior_candidates,
     pixel_intersect,
     pixel_project,
@@ -232,7 +232,7 @@ def select_hybrid(output, color_experiment, geometry_experiment, run_dir, native
     result = {"output": str(output), "routes": routes,
               "validation_psnr": {k: v["psnr"] for k, v in validation.items()}}
     if native:
-        from gamefield.ns.native_prior_eval import evaluate_native
+        from gamesplat.ns.native_prior_eval import evaluate_native
 
         result["native"] = evaluate_native(output/"native", experiment=output.name)
     return result

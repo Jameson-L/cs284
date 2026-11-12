@@ -3,14 +3,14 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "gamefield"
+name = "gamesplat"
 version = "0.1.0"
 description = "Video game footage to masked Gaussian splats"
 requires-python = ">=3.10,<3.13"
 dependencies = ["numpy>=1.26,<2", "opencv-python-headless==4.10.0.84", "Pillow>=10.3,<12", "PyYAML>=6,<7"]
 
 [project.scripts]
-gamefield = "gamefield.cli:main"
+gamesplat = "gamesplat.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

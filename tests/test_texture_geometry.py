@@ -3,8 +3,8 @@ import pytest
 
 pytest.importorskip("torch")
 
-from gamefield.texture_geometry import fit_patch_pose, plane_warp
-from gamefield.texture_prior import pixel_intersect, pixel_project
+from gamesplat.texture_geometry import fit_patch_pose, plane_warp
+from gamesplat.texture_prior import pixel_intersect, pixel_project
 
 
 def grid(z, n=64):

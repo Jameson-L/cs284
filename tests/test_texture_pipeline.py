@@ -5,9 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from gamefield.config import TEXTURE_METHODS, Config, config_from_dict
-from gamefield.pipeline import artifact_command, produce_artifact, run_workflow
-from gamefield.texture import active_texture, resolve_manifest_path, run_texture
+from gamesplat.config import TEXTURE_METHODS, Config, config_from_dict
+from gamesplat.pipeline import artifact_command, produce_artifact, run_workflow
+from gamesplat.texture import active_texture, resolve_manifest_path, run_texture
 
 
 def source_run(tmp_path):
@@ -60,7 +60,7 @@ def test_texture_artifact_is_activated_and_used_by_all_artifact_commands(tmp_pat
         config = "/refined/config.yml" if status == "complete" else "/original/config.yml"
         return {"status": status, "ply_path": str(ply), "config_path": config}
 
-    monkeypatch.setitem(sys.modules, "gamefield.ns.texture_refine", SimpleNamespace(refine_texture=backend))
+    monkeypatch.setitem(sys.modules, "gamesplat.ns.texture_refine", SimpleNamespace(refine_texture=backend))
     report = run_texture(run, cfg)
     assert active_texture(run)["status"] == status
     assert (run/"run.json").read_bytes() == original
@@ -85,7 +85,7 @@ def test_texture_failure_is_recorded_without_activating_a_partial_model(tmp_path
     def backend(*args):
         raise RuntimeError("rasterizer failed")
 
-    monkeypatch.setitem(sys.modules, "gamefield.ns.texture_refine", SimpleNamespace(refine_texture=backend))
+    monkeypatch.setitem(sys.modules, "gamesplat.ns.texture_refine", SimpleNamespace(refine_texture=backend))
     with pytest.raises(RuntimeError, match="rasterizer failed"):
         run_texture(run, cfg)
     assert not (run/"texture.json").exists()
@@ -106,11 +106,11 @@ def test_configured_texture_stage_cannot_silently_export_stock(tmp_path):
 def test_optional_local_stage_precedes_export_and_render(tmp_path, monkeypatch):
     calls = []
     video = tmp_path/"capture.mp4"; video.touch()
-    monkeypatch.setattr("gamefield.pipeline.prepare", lambda *a: calls.append("prepare"))
-    monkeypatch.setattr("gamefield.colmap.reconstruct", lambda *a: calls.append("reconstruct"))
-    monkeypatch.setattr("gamefield.pipeline.train", lambda *a: calls.append("train"))
-    monkeypatch.setattr("gamefield.pipeline.run_texture", lambda *a: calls.append("texture"))
-    monkeypatch.setattr("gamefield.pipeline.produce_artifact", lambda action, *a: calls.append(action))
+    monkeypatch.setattr("gamesplat.pipeline.prepare", lambda *a: calls.append("prepare"))
+    monkeypatch.setattr("gamesplat.colmap.reconstruct", lambda *a: calls.append("reconstruct"))
+    monkeypatch.setattr("gamesplat.pipeline.train", lambda *a: calls.append("train"))
+    monkeypatch.setattr("gamesplat.pipeline.run_texture", lambda *a: calls.append("texture"))
+    monkeypatch.setattr("gamesplat.pipeline.produce_artifact", lambda action, *a: calls.append(action))
     cfg = config_from_dict({"texture": {"enabled": True}})
     result = run_workflow(video, tmp_path/"scene", tmp_path/"run", cfg)
     assert calls == ["prepare", "reconstruct", "train", "texture", "export", "render"]

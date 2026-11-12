@@ -1,7 +1,7 @@
 import cv2
 import numpy as np
 
-from gamefield.texture_prior import (
+from gamesplat.texture_prior import (
     align_affine,
     align_translation,
     correlation,

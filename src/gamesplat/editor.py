@@ -12,10 +12,10 @@ def make_editor(image: Path, output: Path):
     buffer = io.BytesIO()
     Image.open(image).convert("RGB").save(buffer, format="PNG")
     encoded = base64.b64encode(buffer.getvalue()).decode()
-    html = """<!doctype html><meta charset="utf-8"><title>GameField mask editor</title>
+    html = """<!doctype html><meta charset="utf-8"><title>GameSplat mask editor</title>
 <style>body{font:16px system-ui;background:#202328;color:#eee;margin:24px}
 canvas{max-width:100%;touch-action:none;cursor:crosshair}button,select{font:inherit;margin:8px;padding:8px}</style>
-<h1>GameField manual masks</h1><p>Drag rectangles over HUD elements. Red excludes; green restores automatic exclusions.
+<h1>GameSplat manual masks</h1><p>Drag rectangles over HUD elements. Red excludes; green restores automatic exclusions.
 Exclusions take precedence. Download JSON, then pass it with --manual. Coordinates are normalized.</p>
 <select id="mode"><option value="exclude">Exclude</option><option value="include">Restore</option></select>
 <button id="undo">Undo</button><button id="save">Download manual-mask.json</button><br><canvas id="c"></canvas>

@@ -452,7 +452,7 @@ def build_prior_candidates(observations, minimum_square=24, chart_size=64, maxim
 
 def independent_donor_consensus(candidates, minimum_correlation=.85, weight_coherence=False):
     """Accept matching predictions from spatially distinct physical donors."""
-    from gamefield.periodic_textures import donor_agreement, donor_frequency_agreement
+    from gamesplat.periodic_textures import donor_agreement, donor_frequency_agreement
 
     groups = {}
     for candidate in candidates:

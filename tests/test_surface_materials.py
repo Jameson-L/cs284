@@ -3,7 +3,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from gamefield.surface_materials import (
+from gamesplat.surface_materials import (
     SurfaceParameters,
     fit_plane,
     independent_repeat_check,

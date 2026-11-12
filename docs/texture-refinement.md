@@ -13,7 +13,7 @@ texture:
 Run it independently when a completed training run already exists:
 
 ```bash
-gamefield texture --run-dir runs/my-run --config configs/default.yaml
+gamesplat texture --run-dir runs/my-run --config configs/default.yaml
 ```
 
 The public pipeline passes the completed run directory into the texture stage; it does not select a scene or experiment by name.

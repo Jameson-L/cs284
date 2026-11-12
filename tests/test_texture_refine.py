@@ -8,9 +8,9 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from gamefield.config import TextureConfig
-from gamefield.ns import texture_refine
-from gamefield.texture import NoTextureCandidates
+from gamesplat.config import TextureConfig
+from gamesplat.ns import texture_refine
+from gamesplat.texture import NoTextureCandidates
 
 
 @dataclass

@@ -3,7 +3,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from gamefield.material_losses import repeat_transfer_loss, transfer_samples
+from gamesplat.material_losses import repeat_transfer_loss, transfer_samples
 
 
 def pair(H):

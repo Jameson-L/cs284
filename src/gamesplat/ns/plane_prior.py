@@ -6,11 +6,11 @@ import cv2
 import numpy as np
 import torch
 
-from gamefield.io import save_image, write_json
-from gamefield.ns.quad_prior import world_grid
-from gamefield.ns.texture_prior import PriorScene, sampling_scale
-from gamefield.plane_textures import dominant_planes, planar_grid, repeated_atlas_patches
-from gamefield.texture_prior import correlation, detail_correlation, pixel_visible, sample_at
+from gamesplat.io import save_image, write_json
+from gamesplat.ns.quad_prior import world_grid
+from gamesplat.ns.texture_prior import PriorScene, sampling_scale
+from gamesplat.plane_textures import dominant_planes, planar_grid, repeated_atlas_patches
+from gamesplat.texture_prior import correlation, detail_correlation, pixel_visible, sample_at
 
 
 def discover_planar_repeats(output, frames=24, maximum_planes=8, maximum_records=32,

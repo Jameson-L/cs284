@@ -131,7 +131,7 @@ def translated_instance(source_world, target_pixels, intrinsics, pose):
 
 def rectangle_plane(quad, intrinsics, pose, depth):
     """Metric rectification of an image rectangle, with baseline depth scale."""
-    from gamefield.texture_prior import pixel_intersect, sample_at
+    from gamesplat.texture_prior import pixel_intersect, sample_at
 
     fx, fy, cx, cy = intrinsics
     points = np.c_[quad+.5, np.ones(4)]

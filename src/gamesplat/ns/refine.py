@@ -8,7 +8,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from gamefield.io import read_rgb, save_image, write_json
+from gamesplat.io import read_rgb, save_image, write_json
 
 
 def persistent_disagreement(checkpoint_votes, threshold_fraction):

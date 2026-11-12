@@ -1,6 +1,6 @@
-# GameField
+# GameSplat
 
-GameField reconstructs a static game scene from gameplay video as a standard Gaussian-splat PLY. It uses screen-space masking for HUD and player-held geometry, COLMAP for poses, and Nerfstudio Splatfacto for training. An optional texture stage searches for repeated scene material and refines it without requiring a custom viewer.
+GameSplat reconstructs a static game scene from gameplay video as a standard Gaussian-splat PLY. It uses screen-space masking for HUD and player-held geometry, COLMAP for poses, and Nerfstudio Splatfacto for training. An optional texture stage searches for repeated scene material and refines it without requiring a custom viewer.
 
 ```text
 video -> frames + masks -> COLMAP -> Splatfacto -> optional texture refinement -> PLY / renders
@@ -29,11 +29,11 @@ modal run --detach modal_app.py --action run \
 The local equivalent is:
 
 ```bash
-gamefield run --video capture.mp4 --dataset data/my-scene \
+gamesplat run --video capture.mp4 --dataset data/my-scene \
   --run-dir runs/splatfacto-30k --config configs/default.yaml
 ```
 
-Individual stages are available through `prepare`, `reconstruct`, `train`, `evaluate`, `render`, and `export`. `gamefield mask-editor` creates a local editor for manual mask corrections.
+Individual stages are available through `prepare`, `reconstruct`, `train`, `evaluate`, `render`, and `export`. `gamesplat mask-editor` creates a local editor for manual mask corrections.
 
 ## Masking and reconstruction
 

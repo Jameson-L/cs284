@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from gamefield.config import Config, config_from_dict
+from gamesplat.config import Config, config_from_dict
 
 pytest.importorskip("modal")
 spec = importlib.util.spec_from_file_location("modal_app", Path(__file__).parents[1] / "modal_app.py")

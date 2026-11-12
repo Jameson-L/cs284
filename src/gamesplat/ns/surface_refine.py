@@ -10,12 +10,12 @@ import cv2
 import numpy as np
 import torch
 
-from gamefield.io import save_image, write_json
-from gamefield.metrics import image_metrics, masked_mean
-from gamefield.material_losses import repeat_transfer_loss, transfer_samples
-from gamefield.materials import RepeatConfig, discover_repeats
-from gamefield.ns.material_refine import export_ply
-from gamefield.surface_materials import (
+from gamesplat.io import save_image, write_json
+from gamesplat.metrics import image_metrics, masked_mean
+from gamesplat.material_losses import repeat_transfer_loss, transfer_samples
+from gamesplat.materials import RepeatConfig, discover_repeats
+from gamesplat.ns.material_refine import export_ply
+from gamesplat.surface_materials import (
     SurfaceParameters,
     fit_plane,
     independent_repeat_check,
@@ -212,7 +212,7 @@ def run_surface_pilot(config_path, dataset, output, iterations=400, discovery_fr
                                                 "planes": planes, "checks": checks})
                 continue
             if minimum_detail_correlation:
-                from gamefield.texture_prior import detail_correlation
+                from gamesplat.texture_prior import detail_correlation
 
                 observed = remap(view["image"], full_pixels[1])
                 detail = detail_correlation(sample["expected"].cpu().numpy(), observed,

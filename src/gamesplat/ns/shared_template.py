@@ -7,14 +7,14 @@ import cv2
 import numpy as np
 import torch
 
-from gamefield.config import TEXTURE_METHODS, TextureConfig
-from gamefield.io import write_json
-from gamefield.ns.donor_layout import patch_frame, transfer_layout
-from gamefield.ns.material_refine import export_ply
-from gamefield.ns.texture_prior import PriorScene, artifact_scene, crop_camera
-from gamefield.shared_template import SH_C0, InstancedGaussianParameters, rotation_quaternion
-from gamefield.texture import NoTextureCandidates
-from gamefield.texture_prior import (
+from gamesplat.config import TEXTURE_METHODS, TextureConfig
+from gamesplat.io import write_json
+from gamesplat.ns.donor_layout import patch_frame, transfer_layout
+from gamesplat.ns.material_refine import export_ply
+from gamesplat.ns.texture_prior import PriorScene, artifact_scene, crop_camera
+from gamesplat.shared_template import SH_C0, InstancedGaussianParameters, rotation_quaternion
+from gamesplat.texture import NoTextureCandidates
+from gamesplat.texture_prior import (
     build_prior_candidates,
     pixel_intersect,
     pixel_project,
@@ -433,7 +433,7 @@ def run_shared_template(output, audit=None, ownership=None,
                     "Receiver-only and donor-basis/self-color controls change only initialization at matched count/schedule. "
                     "Original training photographs only; no donor target loss; standard PLY bake; final test untouched."})
     if native:
-        from gamefield.ns.native_prior_eval import evaluate_native
+        from gamesplat.ns.native_prior_eval import evaluate_native
 
         return evaluate_native(output/"native", experiment=output.name, use_ply=True)
     return {"output": str(output), "results": results}
@@ -444,9 +444,9 @@ def evaluate_frozen_templates(output, experiments, primary_method="shared_materi
     """Evaluate predeclared exports once on the separate final test split."""
     import hashlib
 
-    from gamefield.gaussian_ply import read_gaussian_ply
-    from gamefield.ns.native_prior_eval import evaluate_native
-    from gamefield.pipeline import safe_name
+    from gamesplat.gaussian_ply import read_gaussian_ply
+    from gamesplat.ns.native_prior_eval import evaluate_native
+    from gamesplat.pipeline import safe_name
 
     output = Path(output)
     if output.exists():

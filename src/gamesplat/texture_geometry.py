@@ -3,7 +3,7 @@
 import cv2
 import numpy as np
 
-from gamefield.texture_prior import local_jacobian, pixel_project
+from gamesplat.texture_prior import local_jacobian, pixel_project
 
 
 def patch_frame(world):

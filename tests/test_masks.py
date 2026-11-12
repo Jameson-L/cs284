@@ -4,9 +4,9 @@ import cv2
 import numpy as np
 import pytest
 
-from gamefield.config import MaskConfig
-from gamefield.io import save_image
-from gamefield.masks import (
+from gamesplat.config import MaskConfig
+from gamesplat.io import save_image
+from gamesplat.masks import (
     apply_mask_policy,
     apply_polygons,
     build_masks,

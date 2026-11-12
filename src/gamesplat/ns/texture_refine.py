@@ -9,20 +9,20 @@ import numpy as np
 import torch
 import yaml
 
-from gamefield.gaussian_ply import read_gaussian_ply
-from gamefield.io import write_json
-from gamefield.ns.material_refine import export_ply
-from gamefield.ns.shared_template import run_shared_template
-from gamefield.ns.texture_prior import PriorScene, audit_observations
-from gamefield.texture import NoTextureCandidates, file_sha256
-from gamefield.texture_prior import build_prior_candidates
+from gamesplat.gaussian_ply import read_gaussian_ply
+from gamesplat.io import write_json
+from gamesplat.ns.material_refine import export_ply
+from gamesplat.ns.shared_template import run_shared_template
+from gamesplat.ns.texture_prior import PriorScene, audit_observations
+from gamesplat.texture import NoTextureCandidates, file_sha256
+from gamesplat.texture_prior import build_prior_candidates
 
 
 def write_inference_checkpoint(data, values, output):
     """Save a derived inference model in the pinned Nerfstudio directory layout."""
     config = copy.deepcopy(data.config)
     config.output_dir = (output/"inference").resolve()
-    config.experiment_name, config.timestamp = "gamefield", "run"
+    config.experiment_name, config.timestamp = "gamesplat", "run"
     config.relative_model_dir = Path("nerfstudio_models")
     config.load_step = data.step
     config.pipeline.datamanager.data = data.dataset_path.resolve()
@@ -74,8 +74,8 @@ def verify_inference_export(data, config_path, values):
 
 def _discover(strategy, data, output, cfg):
     if strategy == "periodic":
-        from gamefield.ns.plane_prior import discover_planar_repeats
-        from gamefield.periodic_textures import discover_cached_materials
+        from gamesplat.ns.plane_prior import discover_planar_repeats
+        from gamesplat.periodic_textures import discover_cached_materials
 
         cache = output.parent/"atlases"
         discover_planar_repeats(cache, data=data, frames=cfg.atlas_frames,
@@ -85,18 +85,18 @@ def _discover(strategy, data, output, cfg):
                                         period_tolerance=cfg.period_tolerance,
                                         maximum_receivers=max(1, cfg.maximum_matches//2))
     if strategy == "quads":
-        from gamefield.ns.quad_prior import discover_quad_instances
+        from gamesplat.ns.quad_prior import discover_quad_instances
 
         return discover_quad_instances(output, data=data, frames=cfg.discovery_frames,
                                        maximum_records=cfg.maximum_matches,
                                        minimum_correlation=cfg.minimum_correlation)
     if strategy == "planes":
-        from gamefield.ns.plane_prior import discover_planar_repeats
+        from gamesplat.ns.plane_prior import discover_planar_repeats
 
         return discover_planar_repeats(output, data=data, frames=cfg.atlas_frames,
                                       maximum_records=cfg.maximum_matches, maximum_planes=cfg.maximum_planes,
                                       atlas_size=cfg.atlas_size)
-    from gamefield.ns.surface_refine import run_surface_pilot
+    from gamesplat.ns.surface_refine import run_surface_pilot
 
     return run_surface_pilot(data.config_path, data.dataset_path, output, data=data,
                              discovery_only=True, discovery_frames=cfg.discovery_frames,
@@ -148,7 +148,7 @@ def refine_texture(run_dir, output, cfg):
             continue
         audit_primitive_kwargs = {"audit": "observations", "audit_path": audit_path,
                                   "data": data, "maximum_views": cfg.ownership_views}
-        from gamefield.ns.texture_ownership import audit_primitive_ownership
+        from gamesplat.ns.texture_ownership import audit_primitive_ownership
 
         audit_primitive_ownership(ownership_path, **audit_primitive_kwargs)
         methods = [cfg.method, *cfg.compare_methods]

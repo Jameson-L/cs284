@@ -7,10 +7,10 @@ import cv2
 import numpy as np
 import torch
 
-from gamefield.io import save_image, write_json
-from gamefield.metrics import masked_mean
-from gamefield.ns.texture_prior import PriorScene, artifact_scene
-from gamefield.texture_prior import (
+from gamesplat.io import save_image, write_json
+from gamesplat.metrics import masked_mean
+from gamesplat.ns.texture_prior import PriorScene, artifact_scene
+from gamesplat.texture_prior import (
     build_prior_candidates,
     pixel_intersect,
     pixel_project,
@@ -142,7 +142,7 @@ def evaluate_native(output, experiment, oracle=False, oracle_options=None,
     background_verified = {}
     for label in ([] if oracle else report["results"]):
         if use_ply:
-            from gamefield.gaussian_ply import read_gaussian_ply
+            from gamesplat.gaussian_ply import read_gaussian_ply
 
             saved = read_gaussian_ply(source/f"{label}.ply")
             values = {k: torch.as_tensor(saved[k], device=data.device) for k in original}

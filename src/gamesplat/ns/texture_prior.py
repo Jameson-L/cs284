@@ -7,13 +7,13 @@ import cv2
 import numpy as np
 import torch
 
-from gamefield.io import save_image, write_json
-from gamefield.metrics import image_metrics, masked_mean
-from gamefield.material_losses import transfer_samples
-from gamefield.ns.material_refine import export_ply
-from gamefield.surface_materials import SurfaceParameters
-from gamefield.texture import resolve_manifest_path
-from gamefield.texture_prior import (
+from gamesplat.io import save_image, write_json
+from gamesplat.metrics import image_metrics, masked_mean
+from gamesplat.material_losses import transfer_samples
+from gamesplat.ns.material_refine import export_ply
+from gamesplat.surface_materials import SurfaceParameters
+from gamesplat.texture import resolve_manifest_path
+from gamesplat.texture_prior import (
     build_prior_candidates,
     pixel_intersect,
     pixel_project,
@@ -106,7 +106,7 @@ class PriorScene:
 def canonical_world(scene, record, size):
     """A shared chart from the image homography; two distinct physical patches."""
     if "world_quads" in record:
-        from gamefield.ns.quad_prior import world_grid
+        from gamesplat.ns.quad_prior import world_grid
 
         return np.asarray([world_grid(np.asarray(c), size) for c in record["world_quads"]])
     index = record["train_index"]
@@ -486,7 +486,7 @@ def refine_prior(output, audit, run_dir, iterations=600,
     if donor_layout:
         if split_children or plane_basis or tangent_geometry:
             raise ValueError("Choose a single Gaussian basis construction")
-        from gamefield.ns.donor_layout import build_donor_layout
+        from gamesplat.ns.donor_layout import build_donor_layout
 
         original_selected = set(selected)
         fallback_ids = [sorted(original_selected.intersection(c["receiver_gaussians"])) for c in candidates]
@@ -497,7 +497,7 @@ def refine_prior(output, audit, run_dir, iterations=600,
         model.gauss_params = SurfaceParameters(working, active, dummy, geometry=False).to(device)
         split_metrics = evaluate("layout_initial")
     if split_children:
-        from gamefield.texture_splats import split_texture_basis
+        from gamesplat.texture_splats import split_texture_basis
 
         working, active = split_texture_basis(original, selected)
         dummy = torch.zeros(len(active), 3, 2, device=device)
@@ -506,7 +506,7 @@ def refine_prior(output, audit, run_dir, iterations=600,
     if plane_basis:
         if split_children:
             raise ValueError("Choose only one matched basis construction")
-        from gamefield.texture_splats import planar_texture_basis
+        from gamesplat.texture_splats import planar_texture_basis
 
         working, active, selected = planar_texture_basis(original, plane_charts)
         dummy = torch.zeros(len(active), 3, 2, device=device)
@@ -524,11 +524,11 @@ def refine_prior(output, audit, run_dir, iterations=600,
     for weight, mode in zip(weights, modes):
         label = (mode+"_" if target_modes is not None else "")+"weight_"+str(weight).replace(".", "p")
         if tangent_geometry:
-            from gamefield.texture_splats import TangentTextureParameters
+            from gamesplat.texture_splats import TangentTextureParameters
 
             parameters = TangentTextureParameters(working, active, dummy, geometry_mask).to(device)
         elif donor_layout and color_fallback:
-            from gamefield.texture_splats import HybridTextureParameters
+            from gamesplat.texture_splats import HybridTextureParameters
 
             parameters = HybridTextureParameters(working, active, opacity_mask).to(device)
         else:

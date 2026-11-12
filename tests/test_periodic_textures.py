@@ -1,7 +1,7 @@
 import cv2
 import numpy as np
 
-from gamefield.periodic_textures import (
+from gamesplat.periodic_textures import (
     donor_agreement,
     donor_frequency_agreement,
     match_material_bank,
@@ -115,7 +115,7 @@ def test_shared_period_prefers_supported_fundamental_over_arrangement_harmonic()
 
 
 def test_material_donors_must_be_physical_patches_rather_than_phase_variants():
-    from gamefield.periodic_textures import material_disjoint
+    from gamesplat.periodic_textures import material_disjoint
 
     y, x = np.mgrid[:8, :8]/7
     world = np.stack([x, y, x*0], -1).astype(np.float32)

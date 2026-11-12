@@ -12,7 +12,7 @@ from .pipeline import prepare, produce_artifact, run_texture, run_workflow, trai
 
 
 def main():
-    parser = argparse.ArgumentParser(description="GameField: gameplay video to Gaussian splats")
+    parser = argparse.ArgumentParser(description="GameSplat: gameplay video to Gaussian splats")
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("prepare", "extract", "mask", "reconstruct", "train"):
         cmd = sub.add_parser(name)

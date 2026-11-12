@@ -5,9 +5,9 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from gamefield.ns.donor_layout import build_donor_layout, project_covariance, transfer_layout
-from gamefield.surface_materials import quaternion_matrix
-from gamefield.texture_splats import HybridTextureParameters
+from gamesplat.ns.donor_layout import build_donor_layout, project_covariance, transfer_layout
+from gamesplat.surface_materials import quaternion_matrix
+from gamesplat.texture_splats import HybridTextureParameters
 
 
 def test_layout_transfer_preserves_texture_phase_and_receiver_surface_offset():

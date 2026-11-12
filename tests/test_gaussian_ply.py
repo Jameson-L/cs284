@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from gamefield.gaussian_ply import read_gaussian_ply
+from gamesplat.gaussian_ply import read_gaussian_ply
 
 
 def write_fixture(path, truncate=False):

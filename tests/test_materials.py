@@ -1,7 +1,7 @@
 import cv2
 import numpy as np
 
-from gamefield.materials import RepeatConfig, discover_repeats, verify_patch
+from gamesplat.materials import RepeatConfig, discover_repeats, verify_patch
 
 
 def textured_image():

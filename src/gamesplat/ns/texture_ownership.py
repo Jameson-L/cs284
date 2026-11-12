@@ -7,10 +7,10 @@ import cv2
 import numpy as np
 import torch
 
-from gamefield.io import write_json
-from gamefield.ns.texture_prior import PriorScene, artifact_scene
-from gamefield.texture_geometry import patch_frame
-from gamefield.texture_prior import build_prior_candidates, local_jacobian, pixel_visible
+from gamesplat.io import write_json
+from gamesplat.ns.texture_prior import PriorScene, artifact_scene
+from gamesplat.texture_geometry import patch_frame
+from gamesplat.texture_prior import build_prior_candidates, local_jacobian, pixel_visible
 
 
 def contribution_ownership(data, world, original, maximum_views=4):
@@ -148,8 +148,8 @@ def audit_primitive_ownership(output, audit=None, *, audit_path=None, data=None,
 
 def diagnose_scene_geometry(output, discovery, scene, source_run, maximum_views=4):
     """Inspect failed training patches without relaxing transfer acceptance."""
-    from gamefield.io import save_image
-    from gamefield.surface_materials import fit_plane, project, remap, unproject
+    from gamesplat.io import save_image
+    from gamesplat.surface_materials import fit_plane, project, remap, unproject
 
     output = Path(output)
     if output.exists():

@@ -5,9 +5,9 @@ import cv2
 import numpy as np
 import pytest
 
-from gamefield.config import Config, config_from_dict
-from gamefield.frames import extract_frames
-from gamefield.pipeline import (
+from gamesplat.config import Config, config_from_dict
+from gamesplat.frames import extract_frames
+from gamesplat.pipeline import (
     artifact_command,
     execute_workflow,
     run_workflow,
@@ -89,10 +89,10 @@ def test_local_workflow_orders_stages_and_writes_completion(tmp_path, monkeypatc
     calls = []
     video = tmp_path / "capture.mp4"
     video.touch()
-    monkeypatch.setattr("gamefield.pipeline.prepare", lambda *args: calls.append("prepare"))
-    monkeypatch.setattr("gamefield.colmap.reconstruct", lambda *args: calls.append("reconstruct"))
-    monkeypatch.setattr("gamefield.pipeline.train", lambda *args: calls.append("train"))
-    monkeypatch.setattr("gamefield.pipeline.produce_artifact", lambda action, *args: calls.append(action))
+    monkeypatch.setattr("gamesplat.pipeline.prepare", lambda *args: calls.append("prepare"))
+    monkeypatch.setattr("gamesplat.colmap.reconstruct", lambda *args: calls.append("reconstruct"))
+    monkeypatch.setattr("gamesplat.pipeline.train", lambda *args: calls.append("train"))
+    monkeypatch.setattr("gamesplat.pipeline.produce_artifact", lambda action, *args: calls.append(action))
     result = run_workflow(video, tmp_path / "scene", tmp_path / "run", Config())
     assert calls == ["prepare", "reconstruct", "train", "export", "render"]
     assert result["status"] == "complete"
@@ -106,12 +106,12 @@ def test_local_workflow_inserts_refined_colmap_before_final_training(tmp_path, m
     video.touch()
     cfg = Config()
     cfg.train.disagreement_refinement = True
-    monkeypatch.setattr("gamefield.pipeline.prepare", lambda *args: calls.append("prepare"))
-    monkeypatch.setattr("gamefield.colmap.reconstruct", lambda *args: calls.append("reconstruct"))
-    monkeypatch.setattr("gamefield.pipeline.refine_hud", lambda *args: calls.append("hud_refine"))
-    monkeypatch.setattr("gamefield.colmap.reconstruct_refined", lambda *args: calls.append("reconstruct_refined"))
-    monkeypatch.setattr("gamefield.pipeline.train", lambda *args: calls.append("train"))
-    monkeypatch.setattr("gamefield.pipeline.produce_artifact", lambda action, *args: calls.append(action))
+    monkeypatch.setattr("gamesplat.pipeline.prepare", lambda *args: calls.append("prepare"))
+    monkeypatch.setattr("gamesplat.colmap.reconstruct", lambda *args: calls.append("reconstruct"))
+    monkeypatch.setattr("gamesplat.pipeline.refine_hud", lambda *args: calls.append("hud_refine"))
+    monkeypatch.setattr("gamesplat.colmap.reconstruct_refined", lambda *args: calls.append("reconstruct_refined"))
+    monkeypatch.setattr("gamesplat.pipeline.train", lambda *args: calls.append("train"))
+    monkeypatch.setattr("gamesplat.pipeline.produce_artifact", lambda action, *args: calls.append(action))
     result = run_workflow(video, tmp_path / "scene", tmp_path / "run", cfg)
     assert calls == ["prepare", "reconstruct", "hud_refine", "reconstruct_refined", "train", "export", "render"]
     assert result["status"] == "complete"

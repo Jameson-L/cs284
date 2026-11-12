@@ -1,8 +1,8 @@
 import cv2
 import numpy as np
 
-from gamefield.quad_textures import rectangle_plane, translated_instance
-from gamefield.texture_prior import pixel_intersect, pixel_project
+from gamesplat.quad_textures import rectangle_plane, translated_instance
+from gamesplat.texture_prior import pixel_intersect, pixel_project
 
 
 def test_repeated_parallel_shape_recovers_separate_instance_translation():

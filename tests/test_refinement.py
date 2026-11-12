@@ -4,10 +4,10 @@ import cv2
 import numpy as np
 import pytest
 
-from gamefield.config import Config
-from gamefield.io import save_image
-from gamefield.ns.refine import candidate_disagreement, persistent_disagreement, write_refined_masks
-from gamefield.pipeline import refine_hud, train
+from gamesplat.config import Config
+from gamesplat.io import save_image
+from gamesplat.ns.refine import candidate_disagreement, persistent_disagreement, write_refined_masks
+from gamesplat.pipeline import refine_hud, train
 
 
 def test_disagreement_requires_both_checkpoints():
@@ -85,7 +85,7 @@ def test_refinement_creates_a_policy_before_final_training(tmp_path, monkeypatch
         return {"config_path": str(run_dir / "config.yml"), "status": "complete"}
 
     def fake_refine(command, log):
-        assert command[2] == "gamefield.ns.refine"
+        assert command[2] == "gamesplat.ns.refine"
         assert command[-6] == str(cfg.train.disagreement_threshold)
         destination = tmp_path / "run-preliminary" / "refined_dataset"
         save_image(destination / "disagreement_mask.png", np.full((8, 8), 255, np.uint8))
@@ -94,8 +94,8 @@ def test_refinement_creates_a_policy_before_final_training(tmp_path, monkeypatch
             json.dumps({"confirmed_candidate_fraction": 0.0, "final_candidate_fraction": 0.0})
         )
 
-    monkeypatch.setattr("gamefield.pipeline._train_once", fake_train)
-    monkeypatch.setattr("gamefield.pipeline.run", fake_refine)
+    monkeypatch.setattr("gamesplat.pipeline._train_once", fake_train)
+    monkeypatch.setattr("gamesplat.pipeline.run", fake_refine)
     result = refine_hud(tmp_path / "scene", tmp_path / "run-preliminary", cfg)
     assert calls[0][2:] == (cfg.train.preliminary_iterations, False)
     assert len(calls) == 1

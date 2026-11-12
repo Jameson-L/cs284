@@ -1,5 +1,5 @@
 # Complete texture-stage settings; defaults reproduce the calibrated solver.
-# Add this section to a capture config, or use it with gamefield texture.
+# Add this section to a capture config, or use it with gamesplat texture.
 texture:
   enabled: true
   method: independent_template

@@ -3,8 +3,8 @@
 import numpy as np
 import torch
 
-from gamefield.surface_materials import quaternion_matrix
-from gamefield.texture_prior import pixel_project, pixel_visible, sample_at
+from gamesplat.surface_materials import quaternion_matrix
+from gamesplat.texture_prior import pixel_project, pixel_visible, sample_at
 
 
 def patch_frame(world):

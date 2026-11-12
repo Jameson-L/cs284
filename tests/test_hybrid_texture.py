@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from gamefield.hybrid_texture import choose_patch_route, compose_hybrid, retained_indices
+from gamesplat.hybrid_texture import choose_patch_route, compose_hybrid, retained_indices
 
 
 def score(mse, context=.01, views=5):

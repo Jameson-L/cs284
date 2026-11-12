@@ -7,12 +7,12 @@ import cv2
 import numpy as np
 import torch
 
-from gamefield.io import write_json
-from gamefield.metrics import masked_mean
-from gamefield.ns.material_refine import export_ply
-from gamefield.ns.texture_prior import PriorScene
-from gamefield.texture_geometry import patch_frame, plane_warp
-from gamefield.texture_prior import pixel_project, sample_at
+from gamesplat.io import write_json
+from gamesplat.metrics import masked_mean
+from gamesplat.ns.material_refine import export_ply
+from gamesplat.ns.texture_prior import PriorScene
+from gamesplat.texture_geometry import patch_frame, plane_warp
+from gamesplat.texture_prior import pixel_project, sample_at
 
 
 def evaluate_pose_warps(output, fit_experiment, run_dir, native=True):
@@ -119,7 +119,7 @@ def evaluate_pose_warps(output, fit_experiment, run_dir, native=True):
         "baseline_training": training["baseline"], "local_depth_tolerance": .1,
         "protocol": "Matched bounded plane fits; fixed original Gaussian basis; ordinary PLY exports; train-only selection."})
     if native:
-        from gamefield.ns.native_prior_eval import evaluate_native
+        from gamesplat.ns.native_prior_eval import evaluate_native
 
         return evaluate_native(output/"native", experiment=output.name)
     return {"output": str(output), "training": training}

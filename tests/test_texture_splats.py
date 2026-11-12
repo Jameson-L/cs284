@@ -3,8 +3,8 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from gamefield.surface_materials import quaternion_matrix
-from gamefield.texture_splats import (
+from gamesplat.surface_materials import quaternion_matrix
+from gamesplat.texture_splats import (
     TangentTextureParameters,
     planar_texture_basis,
     split_texture_basis,
@@ -54,8 +54,8 @@ def test_cropped_virtual_camera_preserves_rays_without_mutating_source_intrinsic
     from copy import copy
     from types import SimpleNamespace
 
-    from gamefield.ns.texture_prior import crop_camera
-    from gamefield.texture_prior import pixel_intersect
+    from gamesplat.ns.texture_prior import crop_camera
+    from gamesplat.texture_prior import pixel_intersect
 
     original = SimpleNamespace(fx=torch.tensor([[100.]]), fy=torch.tensor([[110.]]),
                                cx=torch.tensor([[100.]]), cy=torch.tensor([[80.]]),

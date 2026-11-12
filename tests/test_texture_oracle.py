@@ -3,9 +3,9 @@ import pytest
 
 pytest.importorskip("torch")
 
-from gamefield.ns.native_prior_eval import texture_oracle, verify_evaluation_filenames
-from gamefield.ns.texture_prior import artifact_scene
-from gamefield.texture_prior import pixel_intersect
+from gamesplat.ns.native_prior_eval import texture_oracle, verify_evaluation_filenames
+from gamesplat.ns.texture_prior import artifact_scene
+from gamesplat.texture_prior import pixel_intersect
 
 
 def test_scene_identity_is_explicit():

@@ -145,7 +145,7 @@ def training_command(dataset: Path, run_dir: Path, cfg: Config) -> list[str]:
         "--output-dir",
         str(run_dir.resolve() / "outputs"),
         "--experiment-name",
-        "gamefield",
+        "gamesplat",
         "--timestamp",
         "run",
         "--max-num-iterations",
@@ -186,7 +186,7 @@ def refine_hud(dataset: Path, preliminary_dir: Path, cfg: Config) -> dict:
     preliminary = _train_once(dataset, preliminary_dir, preliminary_cfg)
     refined_dataset = preliminary_dir / "refined_dataset"
     run(
-        [sys.executable, "-m", "gamefield.ns.refine", str(dataset.resolve()),
+        [sys.executable, "-m", "gamesplat.ns.refine", str(dataset.resolve()),
          str(refined_dataset.resolve()), preliminary["config_path"],
          str(cfg.train.disagreement_threshold), str(cfg.train.disagreement_frame_fraction),
          str(cfg.mask.max_mask_fraction), str(cfg.train.disagreement_checkpoints),
@@ -223,7 +223,7 @@ def _train_once(dataset: Path, run_dir: Path, cfg: Config) -> dict:
     run_dir.mkdir(parents=True)
     command = training_command(dataset, run_dir, cfg)
     versions = {}
-    for name in ("gamefield", "nerfstudio", "gsplat", "torch", "numpy"):
+    for name in ("gamesplat", "nerfstudio", "gsplat", "torch", "numpy"):
         try:
             versions[name] = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
@@ -264,7 +264,7 @@ def artifact_command(action: str, run_dir: Path, camera_path: Path | None = None
         if texture is not None:
             config = texture["config_path"]
         elif manifest.get("configuration", {}).get("texture", {}).get("enabled", False):
-            raise ValueError("Texture stage is enabled but missing; run gamefield texture before exporting/rendering")
+            raise ValueError("Texture stage is enabled but missing; run gamesplat texture before exporting/rendering")
     if action == "evaluate":
         return [
             "ns-eval",

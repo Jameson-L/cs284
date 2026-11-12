@@ -1,7 +1,7 @@
 """Modal adapter. Importing this file does not authenticate or launch any jobs.
 
 Run `modal run modal_app.py --help` for the local entry point. All persistent data
-lives in the gamefield-data Volume. Keep a unique scene/run-id for each experiment.
+lives in the gamesplat-data Volume. Keep a unique scene/run-id for each experiment.
 """
 
 import json
@@ -9,13 +9,13 @@ from pathlib import Path
 
 import modal
 
-from gamefield.config import config_from_dict, load_config
-from gamefield.pipeline import safe_name
+from gamesplat.config import config_from_dict, load_config
+from gamesplat.pipeline import safe_name
 
 ROOT = Path(__file__).resolve().parent
 MOUNT = Path("/data")
-app = modal.App("gamefield")
-volume = modal.Volume.from_name("gamefield-data", create_if_missing=True)
+app = modal.App("gamesplat")
+volume = modal.Volume.from_name("gamesplat-data", create_if_missing=True)
 
 
 def reload_volume_if_possible():
@@ -36,10 +36,10 @@ cpu_image = (
         "numpy==1.26.4", "opencv-python-headless==4.10.0.84", "Pillow==11.1.0", "PyYAML==6.0.2"
     )
     .env({"QT_QPA_PLATFORM": "offscreen", "OMP_NUM_THREADS": "8"})
-    .add_local_dir(ROOT / "src", "/opt/gamefield/src", copy=True,
+    .add_local_dir(ROOT / "src", "/opt/gamesplat/src", copy=True,
                    ignore=["**/__pycache__/**", "**/*.pyc"])
-    .add_local_file(ROOT / "pyproject.toml", "/opt/gamefield/pyproject.toml", copy=True)
-    .run_commands("python -m pip install --no-deps /opt/gamefield")
+    .add_local_file(ROOT / "pyproject.toml", "/opt/gamesplat/pyproject.toml", copy=True)
+    .run_commands("python -m pip install --no-deps /opt/gamesplat")
 )
 
 gpu_image = (
@@ -68,13 +68,13 @@ gpu_image = (
             "TORCH_HOME": "/data/cache/torch",
         }
     )
-    .add_local_dir(ROOT / "src", "/opt/gamefield/src", copy=True,
+    .add_local_dir(ROOT / "src", "/opt/gamesplat/src", copy=True,
                    ignore=["**/__pycache__/**", "**/*.pyc"])
-    .add_local_file(ROOT / "pyproject.toml", "/opt/gamefield/pyproject.toml", copy=True)
+    .add_local_file(ROOT / "pyproject.toml", "/opt/gamesplat/pyproject.toml", copy=True)
     .run_commands(
-        "python -m pip install --no-deps /opt/gamefield",
+        "python -m pip install --no-deps /opt/gamesplat",
         "python -m pip check",
-        "ns-train splatfacto --help > /tmp/gamefield-method-help.txt",
+        "ns-train splatfacto --help > /tmp/gamesplat-method-help.txt",
     )
 )
 
@@ -94,8 +94,8 @@ def cpu_stage(
     upload_id: str = "",
     manual_name: str = "",
 ):
-    from gamefield.colmap import reconstruct, reconstruct_refined
-    from gamefield.pipeline import prepare
+    from gamesplat.colmap import reconstruct, reconstruct_refined
+    from gamesplat.pipeline import prepare
 
     reload_volume_if_possible()
     cfg = config_from_dict(config)
@@ -135,7 +135,7 @@ def gpu_stage(action: str, scene: str, run_id: str, config: dict, camera_file: s
 
     import torch
 
-    from gamefield.pipeline import produce_artifact, refine_hud, run_texture, train
+    from gamesplat.pipeline import produce_artifact, refine_hud, run_texture, train
 
     reload_volume_if_possible()
     major, minor = torch.cuda.get_device_capability()
@@ -206,8 +206,8 @@ def full_workflow(
     camera_file: str = "",
 ):
     """Sequence remote stages; a raised error prevents all subsequent stages."""
-    from gamefield.io import write_json
-    from gamefield.pipeline import execute_workflow
+    from gamesplat.io import write_json
+    from gamesplat.pipeline import execute_workflow
 
     safe_name(scene)
     safe_name(run_id)

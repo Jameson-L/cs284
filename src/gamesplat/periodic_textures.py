@@ -3,7 +3,7 @@
 import cv2
 import numpy as np
 
-from gamefield.texture_prior import correlation, frequency_confidence, sample_at
+from gamesplat.texture_prior import correlation, frequency_confidence, sample_at
 
 
 def atlas_normal(atlas):
@@ -360,8 +360,8 @@ def discover_cached_materials(cache, output, phase_steps=4, period_tolerance=.03
     """Run whole-pattern discovery on every cached plane, without chosen tiles."""
     from pathlib import Path
 
-    from gamefield.io import write_json
-    from gamefield.texture import NoTextureCandidates
+    from gamesplat.io import write_json
+    from gamesplat.texture import NoTextureCandidates
 
     cache, output = Path(cache), Path(output)
     if output.exists():
