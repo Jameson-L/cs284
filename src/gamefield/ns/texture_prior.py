@@ -8,7 +8,7 @@ import numpy as np
 import torch
 
 from gamefield.io import save_image, write_json
-from gamefield.losses import image_metrics, masked_mean
+from gamefield.metrics import image_metrics, masked_mean
 from gamefield.material_losses import transfer_samples
 from gamefield.ns.material_refine import export_ply
 from gamefield.surface_materials import SurfaceParameters
@@ -22,34 +22,34 @@ from gamefield.texture_prior import (
     sample_at,
 )
 
-SCENE = "minecraft2-auto-hard-angle30-v1"
-SOURCE_RUN = "splatfacto-auto-hard-30k-v1"
-REFERENCE = "surface-repeat-pilot-v5"
-
-
 def artifact_scene(report):
-    """Resolve scene identity, retaining compatibility with Minecraft 2 pilots."""
-    if ("scene" in report) != ("source_run" in report):
-        raise ValueError("Artifact requires both scene and source_run, or neither for a legacy Minecraft 2 run")
-    return report.get("scene", SCENE), report.get("source_run", SOURCE_RUN)
+    if not isinstance(report.get("scene"), str) or not isinstance(report.get("source_run"), str):
+        raise ValueError("Artifact requires scene and source_run")
+    return report["scene"], report["source_run"]
 
 
 class PriorScene:
-    def __init__(self, scene=SCENE, source_run=SOURCE_RUN, evaluation_split="val", *, run_dir=None):
+    def __init__(self, scene=None, source_run=None, evaluation_split="val", *, run_dir=None):
         from nerfstudio.utils.eval_utils import eval_setup
 
         if evaluation_split not in ("val", "test"):
             raise ValueError("Evaluation split must be validation or final test")
-        root = Path("/data")
         explicit = run_dir is not None
-        run_dir = Path(run_dir).resolve() if explicit else root/"runs"/scene/source_run
+        if explicit:
+            run_dir = Path(run_dir).resolve()
+        else:
+            if not isinstance(scene, str) or not isinstance(source_run, str):
+                raise ValueError("PriorScene requires run_dir or both scene and source_run")
+            run_dir = Path("/data")/"runs"/scene/source_run
         manifest = json.loads((run_dir/"run.json").read_text())
         if manifest["status"] != "complete":
             raise ValueError("Source reconstruction is incomplete")
         if explicit and not manifest.get("dataset"):
             raise ValueError("The completed source run manifest must record its dataset path")
         config_path = resolve_manifest_path(run_dir, manifest["config_path"])
-        dataset = resolve_manifest_path(run_dir, manifest.get("dataset", root/"scenes"/scene))
+        if "dataset" not in manifest:
+            raise ValueError("The completed source run manifest must record its dataset path")
+        dataset = resolve_manifest_path(run_dir, manifest["dataset"])
         if explicit:
             scene, source_run = dataset.name, run_dir.name
 
@@ -134,7 +134,7 @@ def sampling_scale(xy):
     return np.linalg.svd(matrices, compute_uv=False)[..., -1]
 
 
-def audit_observations(output, scene=SCENE, source_run=SOURCE_RUN, reference=REFERENCE, size=128,
+def audit_observations(output, scene=None, source_run=None, reference=None, size=128,
                        reference_path=None, local_depth_tolerance=None, data=None):
     output = Path(output)
     if output.exists():
@@ -142,6 +142,8 @@ def audit_observations(output, scene=SCENE, source_run=SOURCE_RUN, reference=REF
     output.mkdir(parents=True)
     data = data if data is not None else PriorScene(scene, source_run)
     scene, source_run = data.scene, data.source_run
+    if reference_path is None and reference is None:
+        raise ValueError("audit_observations requires reference_path or reference")
     reference_dir = Path(reference_path) if reference_path else Path("/data/material_pilots")/scene/reference
     records = json.loads((reference_dir/"surface_matches.json").read_text())["verified"]
     world = np.asarray([canonical_world(data, record, size) for record in records])
@@ -257,7 +259,7 @@ def sample_render(image, grid):
                                            align_corners=False, mode="bilinear")[0].permute(1, 2, 0)
 
 
-def refine_prior(output, audit="observation-audit-v3", iterations=600,
+def refine_prior(output, audit, run_dir, iterations=600,
                  weights=(0.0, 0.1, 0.5, 2.0), maximum_gaussians=4096,
                  normalize_spectrum=False, target_modes=None, detrend=False, maximum_tiles=1,
                  split_children=False, alpha_lr=.002, plane_basis=False, maximum_charts=None,
@@ -307,7 +309,7 @@ def refine_prior(output, audit="observation-audit-v3", iterations=600,
     write_json(output/"candidates.json", diagnostics)
     if not candidates:
         raise ValueError("No globally weak, reliably registered texture candidates")
-    data = PriorScene()
+    data = PriorScene(run_dir=run_dir)
     model, device = data.model, data.device
     original = {k: v.detach().clone() for k, v in model.gauss_params.items()}
     means = original["means"].cpu().numpy()

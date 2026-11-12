@@ -9,7 +9,7 @@ import torch
 
 from gamefield.hybrid_texture import choose_patch_route, compose_hybrid, retained_indices
 from gamefield.io import write_json
-from gamefield.losses import image_metrics
+from gamefield.metrics import image_metrics
 from gamefield.ns.donor_layout import patch_frame
 from gamefield.ns.material_refine import export_ply
 from gamefield.ns.texture_prior import PriorScene, crop_camera
@@ -25,8 +25,7 @@ def chart_key(metadata):
     return metadata["pair"], metadata.get("tile", 0), metadata["receiving_side"], tuple(metadata["crop"])
 
 
-def select_hybrid(output, color_experiment="hybrid-color-control-v28",
-                  geometry_experiment="donor-layout-prior-v24", native=True):
+def select_hybrid(output, color_experiment, geometry_experiment, run_dir, native=True):
     output = Path(output)
     if output.exists():
         raise FileExistsError(output)
@@ -45,7 +44,7 @@ def select_hybrid(output, color_experiment="hybrid-color-control-v28",
                                            **color_report.get("candidate_options", {}))
     by_key = {chart_key(c["metadata"]): c for c in candidates}
     candidates = [by_key[k] for k in keys]
-    data = PriorScene()
+    data = PriorScene(run_dir=run_dir)
     model, device = data.model, data.device
     original = {k: v.detach().cpu().numpy().copy() for k, v in model.gauss_params.items()}
     color_dc = np.load(color_root/"repeat_weight_0p0-dc.npy")

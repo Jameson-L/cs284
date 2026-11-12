@@ -11,7 +11,7 @@ import numpy as np
 import torch
 
 from gamefield.io import save_image, write_json
-from gamefield.losses import image_metrics, masked_mean
+from gamefield.metrics import image_metrics, masked_mean
 from gamefield.material_losses import repeat_transfer_loss, transfer_samples
 from gamefield.materials import RepeatConfig, discover_repeats
 from gamefield.ns.material_refine import export_ply

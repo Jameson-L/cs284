@@ -38,14 +38,9 @@ sfm:
   holdout_every: 8
   max_pose_rotation_deg: null  # optional coarse-to-fine pose-track selection
 train:
-  method: splatfacto  # stock reference; game-splat enables the cel terms
+  method: splatfacto
   iterations: 30000
   seed: 42
-  edge_weight: 0.15
-  flat_weight: 0.02
-  edge_boost: 2.0
-  flat_threshold: 0.025
-  sh_degree: 3
   refine_poses: true
   disagreement_refinement: false
   preliminary_iterations: 5000

@@ -4,15 +4,14 @@ import pytest
 pytest.importorskip("torch")
 
 from gamefield.ns.native_prior_eval import texture_oracle, verify_evaluation_filenames
-from gamefield.ns.texture_prior import SCENE, SOURCE_RUN, artifact_scene
+from gamefield.ns.texture_prior import artifact_scene
 from gamefield.texture_prior import pixel_intersect
 
 
-def test_scene_identity_is_explicit_for_new_artifacts_and_legacy_is_minecraft2():
-    assert artifact_scene({}) == (SCENE, SOURCE_RUN)
-    assert artifact_scene({'scene': 'minecraft3', 'source_run': 'stock'}) == ('minecraft3', 'stock')
-    with pytest.raises(ValueError, match='both scene and source_run'):
-        artifact_scene({'scene': 'minecraft3'})
+def test_scene_identity_is_explicit():
+    assert artifact_scene({'scene': 'scene', 'source_run': 'run'}) == ('scene', 'run')
+    with pytest.raises(ValueError, match='scene and source_run'):
+        artifact_scene({'scene': 'scene'})
 
 
 def test_final_test_split_cannot_silently_reuse_validation_images():

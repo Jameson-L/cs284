@@ -192,7 +192,7 @@ def receiver_appearance_on_donor_basis(data, original, options, candidate, world
     return values, uv
 
 
-def run_shared_template(output, audit="cross-material-audit-v36", ownership="primitive-ownership-v41",
+def run_shared_template(output, audit=None, ownership=None,
                         iterations=1000, warmup=150, native=True, minimum_ownership=.95, seed=46,
                         decay=False, appearance_ablation=False, receiver_only_control=False,
                         control_only=False, donor_geometry_control=False, color_only_sharing=False,
@@ -209,6 +209,10 @@ def run_shared_template(output, audit="cross-material-audit-v36", ownership="pri
     if not 200 <= iterations <= 3000 or not 0 <= warmup < iterations:
         raise ValueError("Bounded matched-template experiment requires 200–3000 iterations")
     output.mkdir(parents=True)
+    if audit_path is None and audit is None:
+        raise ValueError("run_shared_template requires audit_path or audit")
+    if ownership_path is None and ownership is None:
+        raise ValueError("run_shared_template requires ownership_path or ownership")
     audit_root = Path(audit_path) if audit_path is not None else Path("/data/texture_prior")/audit
     ownership_root = Path(ownership_path) if ownership_path is not None else Path("/data/texture_prior")/ownership
     observations = np.load(audit_root/"observations.npz")

@@ -6,5 +6,5 @@ extract:
 mask:
   mode: auto
 train:
-  method: game-splat-baseline
+  method: splatfacto
   refine_poses: false

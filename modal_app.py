@@ -74,7 +74,7 @@ gpu_image = (
     .run_commands(
         "python -m pip install --no-deps /opt/gamefield",
         "python -m pip check",
-        "ns-train game-splat --help > /tmp/gamefield-method-help.txt",
+        "ns-train splatfacto --help > /tmp/gamefield-method-help.txt",
     )
 )
 
@@ -176,7 +176,7 @@ def gpu_stage(action: str, scene: str, run_id: str, config: dict, camera_file: s
             )
             assert torch.isfinite(rgb).all() and rgb.max() > 0
             subprocess.run(
-                ["ns-train", "game-splat", "--help"], check=True, stdout=subprocess.DEVNULL
+                ["ns-train", "splatfacto", "--help"], check=True, stdout=subprocess.DEVNULL
             )
             return {
                 "cuda": torch.version.cuda,
@@ -272,7 +272,7 @@ def full_workflow(
 def main(
     action: str,
     scene: str = "demo",
-    run_id: str = "cel-v1",
+    run_id: str = "splatfacto-v1",
     config: str = "configs/default.yaml",
     video: str = "",
     dataset: str = "",

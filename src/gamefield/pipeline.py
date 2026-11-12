@@ -137,7 +137,6 @@ def prepare(
 
 def training_command(dataset: Path, run_dir: Path, cfg: Config) -> list[str]:
     t = cfg.train
-    cel = t.method == "game-splat"
     command = [
         "ns-train",
         t.method,
@@ -158,19 +157,6 @@ def training_command(dataset: Path, run_dir: Path, cfg: Config) -> list[str]:
         "--viewer.quit-on-train-completion",
         "True",
     ]
-    if t.method != "splatfacto":
-        command += [
-            "--pipeline.model.edge-weight",
-            str(t.edge_weight if cel else 0),
-            "--pipeline.model.flat-weight",
-            str(t.flat_weight if cel else 0),
-            "--pipeline.model.edge-boost",
-            str(t.edge_boost if cel else 0),
-            "--pipeline.model.flat-threshold",
-            str(t.flat_threshold),
-            "--pipeline.model.sh-degree",
-            str(t.sh_degree),
-        ]
     command += [
         "--pipeline.model.camera-optimizer.mode",
         "SO3xR3" if t.refine_poses else "off",

@@ -80,12 +80,14 @@ def contribution_ownership(data, world, original, maximum_views=4):
     return ratio.astype(np.float32), seen, views
 
 
-def audit_primitive_ownership(output, audit="cross-material-audit-v36", *, audit_path=None, data=None,
+def audit_primitive_ownership(output, audit=None, *, audit_path=None, data=None,
                               maximum_views=4):
     output = Path(output)
     if output.exists():
         raise FileExistsError(output)
     output.mkdir(parents=True)
+    if audit_path is None and audit is None:
+        raise ValueError("audit_primitive_ownership requires audit_path or audit")
     audit_root = Path(audit_path) if audit_path is not None else Path("/data/texture_prior")/audit
     observations = np.load(audit_root/"observations.npz")
     scene, source_run = artifact_scene(json.loads((audit_root/"audit.json").read_text()))

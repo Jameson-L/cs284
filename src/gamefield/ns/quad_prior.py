@@ -8,7 +8,7 @@ import numpy as np
 import torch
 
 from gamefield.io import save_image, write_json
-from gamefield.ns.texture_prior import SCENE, SOURCE_RUN, PriorScene, sampling_scale
+from gamefield.ns.texture_prior import PriorScene, sampling_scale
 from gamefield.quad_textures import (
     discover_quads,
     rectangle_plane,
@@ -34,7 +34,7 @@ def world_grid(corners, size):
 
 
 def discover_quad_instances(output, frames=48, minimum_correlation=.88, maximum_records=32,
-                            scene=SCENE, source_run=SOURCE_RUN, data=None):
+                            scene=None, source_run=None, data=None):
     output = Path(output)
     if output.exists():
         raise FileExistsError(output)

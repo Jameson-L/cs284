@@ -47,25 +47,9 @@ def test_bad_config_and_path_rejected():
         config_from_dict({"sfm": {"max_pose_rotation_deg": 180}})
 
 
-def test_baseline_disables_cel_flags_and_artifacts(tmp_path):
+def test_splatfacto_can_refine_poses(tmp_path):
     cfg = Config()
-    cfg.train.method = "game-splat-baseline"
     command = training_command(tmp_path, tmp_path / "run", cfg)
-    for flag in ("edge-weight", "flat-weight", "edge-boost"):
-        assert command[command.index(f"--pipeline.model.{flag}") + 1] == "0"
-    (tmp_path / "run.json").write_text(
-        json.dumps({"status": "complete", "config_path": "/foo/config.yml"})
-    )
-    assert artifact_command("evaluate", tmp_path)[0] == "ns-eval"
-    assert artifact_command("render", tmp_path)[1] == "interpolate"
-    assert artifact_command("export", tmp_path)[1] == "gaussian-splat"
-
-
-def test_stock_splatfacto_uses_no_custom_loss_flags_and_can_refine_poses(tmp_path):
-    cfg = Config()
-    cfg.train.method = "splatfacto"
-    command = training_command(tmp_path, tmp_path / "run", cfg)
-    assert "--pipeline.model.edge-weight" not in command
     assert command[command.index("--pipeline.model.camera-optimizer.mode") + 1] == "SO3xR3"
 
 

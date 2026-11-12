@@ -8,14 +8,14 @@ import numpy as np
 import torch
 
 from gamefield.io import write_json
-from gamefield.losses import masked_mean
+from gamefield.metrics import masked_mean
 from gamefield.ns.material_refine import export_ply
 from gamefield.ns.texture_prior import PriorScene
 from gamefield.texture_geometry import patch_frame, plane_warp
 from gamefield.texture_prior import pixel_project, sample_at
 
 
-def evaluate_pose_warps(output, fit_experiment="texture-pose-fit-v39", native=True):
+def evaluate_pose_warps(output, fit_experiment, run_dir, native=True):
     output = Path(output)
     if output.exists():
         raise FileExistsError(output)
@@ -24,7 +24,7 @@ def evaluate_pose_warps(output, fit_experiment="texture-pose-fit-v39", native=Tr
     worlds = np.load(root/"fitted_world.npz")
     observations = np.load(Path("/data/texture_prior")/fit_report["audit"]/"observations.npz")
     output.mkdir(parents=True)
-    data = PriorScene()
+    data = PriorScene(run_dir=run_dir)
     model = data.model
     original = {k: v.detach().cpu().numpy().copy() for k, v in model.gauss_params.items()}
     means = original["means"]

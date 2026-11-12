@@ -8,7 +8,7 @@ import numpy as np
 import torch
 
 from gamefield.io import save_image, write_json
-from gamefield.losses import masked_mean
+from gamefield.metrics import masked_mean
 from gamefield.ns.texture_prior import PriorScene, artifact_scene
 from gamefield.texture_prior import (
     build_prior_candidates,
@@ -95,7 +95,7 @@ def texture_oracle(baseline, charts, k, pose, mode):
     return result.clip(0, 1)
 
 
-def evaluate_native(output, experiment="spectral-content-ablation-v6", oracle=False, oracle_options=None,
+def evaluate_native(output, experiment, oracle=False, oracle_options=None,
                     evaluation_split="val", use_ply=False, experiment_path=None):
     """No training or parameter selection; exact frames from a declared split.
 

@@ -8,13 +8,13 @@ import torch
 
 from gamefield.io import save_image, write_json
 from gamefield.ns.quad_prior import world_grid
-from gamefield.ns.texture_prior import SCENE, SOURCE_RUN, PriorScene, sampling_scale
+from gamefield.ns.texture_prior import PriorScene, sampling_scale
 from gamefield.plane_textures import dominant_planes, planar_grid, repeated_atlas_patches
 from gamefield.texture_prior import correlation, detail_correlation, pixel_visible, sample_at
 
 
 def discover_planar_repeats(output, frames=24, maximum_planes=8, maximum_records=32,
-                            maximum_per_plane=8, atlas_reference=None, scene=SCENE, source_run=SOURCE_RUN, data=None,
+                            maximum_per_plane=8, atlas_reference=None, scene=None, source_run=None, data=None,
                             atlas_size=896, build_atlases_only=False):
     output = Path(output)
     if output.exists():

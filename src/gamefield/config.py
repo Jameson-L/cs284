@@ -155,8 +155,7 @@ class SfMConfig:
     matcher: str = "sequential"
     overlap: int = 15
     focal_length_factor: float = 1.2
-    # The Minecraft sweep found this conservative SIFT setting substantially
-    # reduced pose discontinuities while preserving registration coverage.
+    # Conservative matching reduces ambiguous correspondences in repeated scenes.
     sift_matching_max_ratio: float = 0.75
     guided_matching: bool = True
     min_registered_fraction: float = 0.5
@@ -172,11 +171,6 @@ class TrainConfig:
     method: str = "splatfacto"
     iterations: int = 30000
     seed: int = 42
-    edge_weight: float = 0.15
-    flat_weight: float = 0.02
-    edge_boost: float = 2.0
-    flat_threshold: float = 0.025
-    sh_degree: int = 3
     refine_poses: bool = True
     disagreement_refinement: bool = False
     preliminary_iterations: int = 5000
@@ -242,12 +236,8 @@ class Config:
             raise TypeError("guided_matching must be true or false")
         if s.max_pose_rotation_deg is not None and not 0 < s.max_pose_rotation_deg < 180:
             raise ValueError("max_pose_rotation_deg must be between 0 and 180 when set")
-        if t.method not in {"splatfacto", "game-splat", "game-splat-baseline"}:
-            raise ValueError("Unknown training method")
-        if t.iterations < 1 or t.seed < 0 or not 0 <= t.sh_degree <= 3:
-            raise ValueError("Invalid iteration count, seed, or SH degree")
-        if min(t.edge_weight, t.flat_weight, t.edge_boost, t.flat_threshold) < 0:
-            raise ValueError("Loss weights and thresholds must be nonnegative")
+        if t.method != "splatfacto" or t.iterations < 1 or t.seed < 0:
+            raise ValueError("Training requires splatfacto with a positive iteration count and seed")
         if not isinstance(t.refine_poses, bool):
             raise TypeError("refine_poses must be true or false")
         if not isinstance(t.disagreement_refinement, bool) or not isinstance(t.keep_checkpoints, bool):
