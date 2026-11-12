@@ -6,7 +6,7 @@ from .colmap import reconstruct
 from .config import load_config
 from .editor import make_editor
 from .frames import extract_frames
-from .masks import build_masks
+from .masks import build_masks, save_mask_policy
 from .materials import RepeatConfig, write_repeat_report
 from .pipeline import prepare, produce_artifact, run_texture, run_workflow, train
 
@@ -60,6 +60,7 @@ def main():
             result = {key: value for key, value in result.items() if key != "frames"}
         elif args.command == "mask":
             result = build_masks(args.dataset, cfg.mask, args.manual, cfg.train.disagreement_refinement)
+            save_mask_policy(args.dataset, "initial", report=result)
         elif args.command == "reconstruct":
             result = reconstruct(args.dataset, cfg)
         elif args.command == "train":

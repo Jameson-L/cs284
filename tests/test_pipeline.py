@@ -88,6 +88,19 @@ def test_workflow_stops_and_records_failure(failure):
     assert reports[-1]["completed_stages"] == names[:names.index(failure)]
 
 
+def test_workflow_resume_requires_an_ordered_completed_prefix():
+    calls = []
+    result = execute_workflow(
+        [("prepare", lambda: calls.append("prepare")), ("reconstruct", lambda: calls.append("reconstruct"))],
+        lambda state: None,
+        completed_stages=["prepare"],
+    )
+    assert calls == ["reconstruct"]
+    assert result["completed_stages"] == ["prepare", "reconstruct"]
+    with pytest.raises(ValueError, match="ordered prefix"):
+        execute_workflow([("prepare", lambda: None)], lambda state: None, completed_stages=["train"])
+
+
 def test_local_workflow_orders_stages_and_writes_completion(tmp_path, monkeypatch):
     calls = []
     video = tmp_path / "capture.mp4"
@@ -101,6 +114,23 @@ def test_local_workflow_orders_stages_and_writes_completion(tmp_path, monkeypatc
     assert result["status"] == "complete"
     manifest = json.loads((tmp_path / "run-workflow.json").read_text())
     assert manifest["completed_stages"] == calls
+
+
+def test_local_workflow_inserts_refined_colmap_before_final_training(tmp_path, monkeypatch):
+    calls = []
+    video = tmp_path / "capture.mp4"
+    video.touch()
+    cfg = Config()
+    cfg.train.disagreement_refinement = True
+    monkeypatch.setattr("gamefield.pipeline.prepare", lambda *args: calls.append("prepare"))
+    monkeypatch.setattr("gamefield.colmap.reconstruct", lambda *args: calls.append("reconstruct"))
+    monkeypatch.setattr("gamefield.pipeline.refine_hud", lambda *args: calls.append("hud_refine"))
+    monkeypatch.setattr("gamefield.colmap.reconstruct_refined", lambda *args: calls.append("reconstruct_refined"))
+    monkeypatch.setattr("gamefield.pipeline.train", lambda *args: calls.append("train"))
+    monkeypatch.setattr("gamefield.pipeline.produce_artifact", lambda action, *args: calls.append(action))
+    result = run_workflow(video, tmp_path / "scene", tmp_path / "run", cfg)
+    assert calls == ["prepare", "reconstruct", "hud_refine", "reconstruct_refined", "train", "export", "render"]
+    assert result["status"] == "complete"
 
 
 def test_local_workflow_rejects_existing_scene_before_any_stages(tmp_path):

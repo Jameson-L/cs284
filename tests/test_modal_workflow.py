@@ -61,3 +61,51 @@ def test_modal_texture_stage_is_optional_and_failure_stops_export(tmp_path, monk
     assert calls == ["prepare", "reconstruct", "train", "texture"]
     report = json.loads((tmp_path/"workflows/scene/run.json").read_text())
     assert report["current_stage"] == "texture"
+
+
+def test_modal_workflow_inserts_refined_colmap_between_preliminary_and_final_training(tmp_path, monkeypatch):
+    calls = []
+
+    def stage(action, *args):
+        calls.append(action)
+
+    monkeypatch.setattr(modal_app, "MOUNT", tmp_path)
+    monkeypatch.setattr(modal_app, "volume", SimpleNamespace(reload=lambda: None, commit=lambda: None))
+    monkeypatch.setattr(modal_app, "cpu_stage", SimpleNamespace(remote=stage))
+    monkeypatch.setattr(modal_app, "gpu_stage", SimpleNamespace(remote=stage))
+    cfg = Config()
+    cfg.train.disagreement_refinement = True
+    modal_app.full_workflow.local("scene", "run", cfg.to_dict(), "upload")
+    assert calls == [
+        "prepare", "reconstruct", "hud_refine", "reconstruct_refined", "train", "export", "render"
+    ]
+
+
+def test_modal_workflow_resumes_a_running_manifest_after_prepare(tmp_path, monkeypatch):
+    calls = []
+
+    def stage(action, *args):
+        calls.append(action)
+
+    (tmp_path / "scenes" / "scene").mkdir(parents=True)
+    manifest = tmp_path / "workflows" / "scene" / "run.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({
+        "status": "running", "current_stage": "reconstruct", "completed_stages": ["prepare"],
+        "scene": "scene", "run_id": "run",
+    }))
+    monkeypatch.setattr(modal_app, "MOUNT", tmp_path)
+    monkeypatch.setattr(modal_app, "volume", SimpleNamespace(reload=lambda: None, commit=lambda: None))
+    monkeypatch.setattr(modal_app, "cpu_stage", SimpleNamespace(remote=stage))
+    monkeypatch.setattr(modal_app, "gpu_stage", SimpleNamespace(remote=stage))
+    modal_app.full_workflow.local("scene", "run", Config().to_dict(), "upload")
+    assert calls == ["reconstruct", "train", "export", "render"]
+
+
+def test_reused_gpu_container_can_keep_its_current_volume_view(monkeypatch):
+    class OpenFilesVolume:
+        def reload(self):
+            raise RuntimeError("there are open files preventing the operation")
+
+    monkeypatch.setattr(modal_app, "volume", OpenFilesVolume())
+    modal_app.reload_volume_if_possible()

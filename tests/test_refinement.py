@@ -7,7 +7,7 @@ import pytest
 from gamefield.config import Config
 from gamefield.io import save_image
 from gamefield.ns.refine import candidate_disagreement, persistent_disagreement, write_refined_masks
-from gamefield.pipeline import train
+from gamefield.pipeline import refine_hud, train
 
 
 def test_disagreement_requires_both_checkpoints():
@@ -65,7 +65,7 @@ def test_global_cleanup_fills_holes_in_existing_final_mask(tmp_path):
     assert refined[4, 4] == 0
 
 
-def test_refinement_runs_preliminary_then_final(tmp_path, monkeypatch):
+def test_refinement_creates_a_policy_before_final_training(tmp_path, monkeypatch):
     cfg = Config()
     cfg.train.disagreement_refinement = True
     calls = []
@@ -73,6 +73,11 @@ def test_refinement_runs_preliminary_then_final(tmp_path, monkeypatch):
     scene.mkdir()
     (scene / "mask_report.json").write_text(json.dumps({"mode": "auto", "candidate_refinement": True}))
     (scene / "candidates.png").touch()
+    save_image(scene / "mask_policies" / "initial" / "training_mask.png", np.full((8, 8), 255, np.uint8))
+    save_image(scene / "mask_policies" / "initial" / "colmap_mask.png", np.full((8, 8), 255, np.uint8))
+    (scene / "mask_policies" / "initial" / "report.json").write_text(
+        json.dumps({"candidate_refinement": True, "candidate_policy": "refine"})
+    )
 
     def fake_train(dataset, run_dir, config):
         calls.append((dataset, run_dir, config.train.iterations, config.train.refine_poses))
@@ -82,18 +87,26 @@ def test_refinement_runs_preliminary_then_final(tmp_path, monkeypatch):
     def fake_refine(command, log):
         assert command[2] == "gamefield.ns.refine"
         assert command[-6] == str(cfg.train.disagreement_threshold)
+        destination = tmp_path / "run-preliminary" / "refined_dataset"
+        save_image(destination / "disagreement_mask.png", np.full((8, 8), 255, np.uint8))
+        save_image(destination / "refined_masks" / "train.png", np.full((8, 8), 255, np.uint8))
+        (destination / "disagreement_report.json").write_text(
+            json.dumps({"confirmed_candidate_fraction": 0.0, "final_candidate_fraction": 0.0})
+        )
 
     monkeypatch.setattr("gamefield.pipeline._train_once", fake_train)
     monkeypatch.setattr("gamefield.pipeline.run", fake_refine)
-    result = train(tmp_path / "scene", tmp_path / "run", cfg)
+    result = refine_hud(tmp_path / "scene", tmp_path / "run-preliminary", cfg)
     assert calls[0][2:] == (cfg.train.preliminary_iterations, False)
-    assert calls[1][0] == tmp_path / "run-preliminary" / "refined_dataset"
-    assert calls[1][2:] == (cfg.train.iterations, cfg.train.refine_poses)
-    assert result["status"] == "complete"
+    assert len(calls) == 1
+    assert result["status"] == "mask_refined"
+    assert (scene / "mask_policies" / "hud_refined" / "colmap_mask.png").is_file()
+    with pytest.raises(ValueError, match="preliminary training followed by refined COLMAP"):
+        train(scene, tmp_path / "run", cfg)
 
 
 def test_refinement_rejects_dataset_without_candidates(tmp_path):
     cfg = Config()
     cfg.train.disagreement_refinement = True
     with pytest.raises(ValueError, match="Prepare a new dataset"):
-        train(tmp_path / "scene", tmp_path / "run", cfg)
+        refine_hud(tmp_path / "scene", tmp_path / "run-preliminary", cfg)

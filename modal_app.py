@@ -17,6 +17,18 @@ MOUNT = Path("/data")
 app = modal.App("gamefield")
 volume = modal.Volume.from_name("gamefield-data", create_if_missing=True)
 
+
+def reload_volume_if_possible():
+    """Refresh a Volume unless this warm container still owns open stage files."""
+    try:
+        volume.reload()
+    except RuntimeError as exc:
+        # Modal forbids reload while a reused container retains (for example)
+        # torch/checkpoint file handles from the preceding GPU stage. Its
+        # mounted view already includes that container's own committed writes.
+        if "open files preventing the operation" not in str(exc):
+            raise
+
 cpu_image = (
     modal.Image.from_registry("ubuntu:22.04", add_python="3.11")
     .apt_install("colmap", "ffmpeg", "libgl1", "libglib2.0-0")
@@ -82,10 +94,10 @@ def cpu_stage(
     upload_id: str = "",
     manual_name: str = "",
 ):
-    from gamefield.colmap import reconstruct
+    from gamefield.colmap import reconstruct, reconstruct_refined
     from gamefield.pipeline import prepare
 
-    volume.reload()
+    reload_volume_if_possible()
     cfg = config_from_dict(config)
     dataset = MOUNT / "scenes" / safe_name(scene)
     try:
@@ -100,6 +112,8 @@ def cpu_stage(
             )
         elif action == "reconstruct":
             result = reconstruct(dataset, cfg)
+        elif action == "reconstruct_refined":
+            result = reconstruct_refined(dataset, cfg)
         else:
             raise ValueError(f"Unknown CPU action: {action}")
         return result
@@ -117,15 +131,24 @@ def cpu_stage(
     max_containers=1,
 )
 def gpu_stage(action: str, scene: str, run_id: str, config: dict, camera_file: str = "", baseline: bool = False):
-    from gamefield.pipeline import produce_artifact, run_texture, train
+    import os
 
-    volume.reload()
+    import torch
+
+    from gamefield.pipeline import produce_artifact, refine_hud, run_texture, train
+
+    reload_volume_if_possible()
+    major, minor = torch.cuda.get_device_capability()
+    os.environ["TORCH_CUDA_ARCH_LIST"] = f"{major}.{minor}"
+    os.environ["TORCH_EXTENSIONS_DIR"] = f"/data/cache/torch_extensions/{major}.{minor}"
     cfg = config_from_dict(config)
     dataset = MOUNT / "scenes" / safe_name(scene)
     run_dir = MOUNT / "runs" / safe_name(scene) / safe_name(run_id)
     try:
         if action == "train":
             return train(dataset, run_dir, cfg)
+        if action == "hud_refine":
+            return refine_hud(dataset, run_dir.with_name(run_dir.name + "-preliminary"), cfg)
         if action == "texture":
             return run_texture(run_dir, cfg)
         if action == "smoke":
@@ -193,10 +216,26 @@ def full_workflow(
     scene_dir = MOUNT / "scenes" / scene
     run_dir = MOUNT / "runs" / scene / run_id
     manifest_path = MOUNT / "workflows" / scene / f"{run_id}.json"
-    for path in (scene_dir, run_dir, manifest_path):
-        if path.exists():
-            raise FileExistsError(f"Workflow output already exists: {path}")
-    if cfg.train.disagreement_refinement and run_dir.with_name(run_id + "-preliminary").exists():
+    completed_stages = []
+    if manifest_path.exists():
+        previous = json.loads(manifest_path.read_text())
+        if (
+            previous.get("status") != "running"
+            or previous.get("scene") != scene
+            or previous.get("run_id") != run_id
+        ):
+            raise FileExistsError(f"Workflow output already exists: {manifest_path}")
+        completed_stages = previous.get("completed_stages", [])
+        if not isinstance(completed_stages, list) or not all(isinstance(name, str) for name in completed_stages):
+            raise ValueError("Workflow manifest has invalid completed-stage state")
+    elif scene_dir.exists() or run_dir.exists():
+        existing = scene_dir if scene_dir.exists() else run_dir
+        raise FileExistsError(f"Workflow output already exists: {existing}")
+    if (
+        cfg.train.disagreement_refinement
+        and run_dir.with_name(run_id + "-preliminary").exists()
+        and "hud_refine" not in completed_stages
+    ):
         raise FileExistsError("Preliminary run already exists; use a new run ID")
 
     def save(state):
@@ -208,13 +247,24 @@ def full_workflow(
     stages = [
         ("prepare", lambda: cpu_stage.remote("prepare", scene, config, upload_id, manual_name)),
         ("reconstruct", lambda: cpu_stage.remote("reconstruct", scene, config)),
-        ("train", lambda: gpu_stage.remote("train", scene, run_id, config)),
-        ("export", lambda: gpu_stage.remote("export", scene, run_id, config)),
-        ("render", lambda: gpu_stage.remote("render", scene, run_id, config, camera_file)),
     ]
+    if cfg.train.disagreement_refinement:
+        stages.extend(
+            [
+                ("hud_refine", lambda: gpu_stage.remote("hud_refine", scene, run_id, config)),
+                ("reconstruct_refined", lambda: cpu_stage.remote("reconstruct_refined", scene, config)),
+            ]
+        )
+    stages.append(("train", lambda: gpu_stage.remote("train", scene, run_id, config)))
     if cfg.texture.enabled:
-        stages.insert(3, ("texture", lambda: gpu_stage.remote("texture", scene, run_id, config)))
-    result = execute_workflow(stages, save)
+        stages.append(("texture", lambda: gpu_stage.remote("texture", scene, run_id, config)))
+    stages.extend(
+        [
+            ("export", lambda: gpu_stage.remote("export", scene, run_id, config)),
+            ("render", lambda: gpu_stage.remote("render", scene, run_id, config, camera_file)),
+        ]
+    )
+    result = execute_workflow(stages, save, completed_stages)
     return {**result, "scene": scene, "run_id": run_id, "manifest": str(manifest_path)}
 
 
@@ -232,7 +282,7 @@ def main(
     iterations: int = 0,
     baseline: bool = False,
 ):
-    """Actions: run, prepare, upload, reconstruct, train, texture, evaluate, render, export, smoke.
+    """Actions: run, prepare, upload, reconstruct, reconstruct_refined, hud_refine, train, texture, evaluate, render, export, smoke.
 
     prepare uploads a video and prepares frames/masks on CPU. upload instead sends
     an already prepared local dataset. GPU training and artifacts are separate jobs.
@@ -262,8 +312,6 @@ def main(
         source = Path(video)
         if not video or not source.is_file():
             raise ValueError(f"{action} requires --video PATH")
-        if action == "run" and cfg.sfm.max_pose_rotation_deg is not None and manual:
-            raise ValueError("Angle refinement cannot preserve manual masks during re-extraction")
         if action == "run" and camera_path and not Path(camera_path).is_file():
             raise FileNotFoundError(f"Camera path not found: {camera_path}")
         if camera_path and action != "run":
@@ -291,12 +339,12 @@ def main(
             result = {"function_call_id": call.object_id, "scene": scene, "run_id": run_id,
                       "action": action, "status": "submitted",
                       "manifest": f"/workflows/{scene}/{run_id}.json"}
-    elif action == "reconstruct":
+    elif action in {"reconstruct", "reconstruct_refined"}:
         # Like GPU training, this can outlive the local CLI.  A spawned call is
         # necessary when launching through `modal run --detach`.
         call = cpu_stage.spawn(action, scene, cfg.to_dict())
         result = {"function_call_id": call.object_id, "scene": scene, "status": "submitted"}
-    elif action in {"train", "texture", "evaluate", "render", "export", "smoke"}:
+    elif action in {"hud_refine", "train", "texture", "evaluate", "render", "export", "smoke"}:
         remote_camera = ""
         if camera_path:
             if action != "render":
@@ -314,7 +362,7 @@ def main(
         )
         # GPU training and artifact generation can outlive the local CLI. Spawn
         # them so detaching does not cancel a queued request.
-        if action in {"train", "texture", "evaluate", "render", "export"}:
+        if action in {"hud_refine", "train", "texture", "evaluate", "render", "export"}:
             call = gpu_stage.spawn(*arguments)
             result = {
                 "function_call_id": call.object_id,
@@ -326,6 +374,6 @@ def main(
             result = gpu_stage.remote(*arguments)
     else:
         raise ValueError(
-            "Unknown action; use run/prepare/upload/reconstruct/train/texture/evaluate/render/export/smoke"
+            "Unknown action; use run/prepare/upload/reconstruct/reconstruct_refined/hud_refine/train/texture/evaluate/render/export/smoke"
         )
     print(json.dumps(result, indent=2))

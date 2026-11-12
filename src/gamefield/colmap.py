@@ -11,7 +11,7 @@ import numpy as np
 from .config import Config, SfMConfig
 from .frames import extract_frames
 from .io import run, write_json
-from .masks import build_masks
+from .masks import apply_mask_policy
 
 
 def camera_to_world(qvec, tvec) -> np.ndarray:
@@ -425,6 +425,7 @@ def _clear_extracted_dataset(dataset: Path) -> None:
         "colmap_masks",
         "previews",
         "colmap",
+        "coarse_colmap",
     ):
         shutil.rmtree(dataset / name, ignore_errors=True)
     for name in (
@@ -439,17 +440,8 @@ def _clear_extracted_dataset(dataset: Path) -> None:
         (dataset / name).unlink(missing_ok=True)
 
 
-def _refine_from_pose_track(dataset: Path, cfg: Config) -> dict:
+def _refine_from_pose_track(dataset: Path, cfg: Config, mask_policy: str) -> dict:
     """Re-extract the longest smooth coarse track at 2.5x its sampling rate."""
-    mask_report = json.loads((dataset / "mask_report.json").read_text())
-    if (
-        cfg.mask.mode == "manual"
-        or mask_report.get("manual_polygons")
-    ):
-        raise ValueError(
-            "Automatic pose-track refinement cannot preserve manual polygons during dense "
-            "re-extraction; disable pose-track refinement"
-        )
     cap = cfg.sfm.max_pose_rotation_deg
     assert cap is not None
     coarse_transforms = json.loads((dataset / "transforms.json").read_text())
@@ -479,7 +471,9 @@ def _refine_from_pose_track(dataset: Path, cfg: Config) -> dict:
     dense_cfg.extract.start_seconds = start_seconds
     dense_cfg.extract.duration_seconds = duration
     extract_frames(source, dataset, dense_cfg.extract)
-    build_masks(dataset, dense_cfg.mask, candidate_refinement=dense_cfg.train.disagreement_refinement)
+    # Dense frames are a non-representative temporal subset.  Reuse the broad
+    # screen-space policy exactly; never re-run automatic mask detection here.
+    apply_mask_policy(dataset, mask_policy)
     refinement = {
         "enabled": True,
         "max_pose_rotation_deg": cap,
@@ -497,11 +491,52 @@ def _refine_from_pose_track(dataset: Path, cfg: Config) -> dict:
     return refinement
 
 
-def reconstruct(dataset: Path, cfg: Config) -> dict:
-    """Reconstruct once, or optionally coarse-to-fine refine by pose continuity."""
+def _restore_broad_frames(dataset: Path, cfg: Config, mask_policy: str) -> None:
+    """Recover the original broad sample before a refined SfM pass."""
+    source = next(dataset.glob("source_video.*"), None)
+    if source is None:
+        raise ValueError("Missing preserved source video for pose-track refinement")
+    _clear_extracted_dataset(dataset)
+    for name in ("coarse_transforms.json", "coarse_sfm_report.json", "trajectory_refinement.json"):
+        (dataset / name).unlink(missing_ok=True)
+    extract_frames(source, dataset, cfg.extract)
+    apply_mask_policy(dataset, mask_policy)
+
+
+def _record_sfm_pass(dataset: Path, phase: str, scope: str, mask_policy: str, report: dict) -> None:
+    path = dataset / "sfm_passes.json"
+    history = json.loads(path.read_text()) if path.is_file() else {"passes": []}
+    history["passes"].append(
+        {
+            "phase": phase,
+            "scope": scope,
+            "registered_images": report["registered_images"],
+            "selected_images": report["selected_images"],
+            "mask_policy": mask_policy,
+        }
+    )
+    write_json(path, history)
+
+
+def reconstruct(
+    dataset: Path,
+    cfg: Config,
+    *,
+    mask_policy: str = "initial",
+    restart_from_broad: bool = False,
+) -> dict:
+    """Run broad/dense SfM with one already-detected global mask policy."""
     dataset = dataset.resolve()
+    phase = "refined" if mask_policy != "initial" else "initial"
+    if restart_from_broad:
+        if cfg.sfm.max_pose_rotation_deg is None:
+            # The broad sample has never been replaced, but its masks must be.
+            raise ValueError("Dense-free reconstruction does not re-extract broad frames")
+        _restore_broad_frames(dataset, cfg, mask_policy)
     if cfg.sfm.max_pose_rotation_deg is None:
-        return _reconstruct_once(dataset, cfg.sfm)
+        report = _reconstruct_once(dataset, cfg.sfm)
+        _record_sfm_pass(dataset, phase, "broad", mask_policy, report)
+        return report
     coarse_report = _reconstruct_once(
         dataset,
         cfg.sfm,
@@ -509,7 +544,8 @@ def reconstruct(dataset: Path, cfg: Config) -> dict:
         enforce_quality_gate=False,
         selection_max_rotation_deg=cfg.sfm.max_pose_rotation_deg,
     )
-    refinement = _refine_from_pose_track(dataset, cfg)
+    _record_sfm_pass(dataset, phase, "broad", mask_policy, coarse_report)
+    refinement = _refine_from_pose_track(dataset, cfg, mask_policy)
     report = _reconstruct_once(
         dataset,
         cfg.sfm,
@@ -521,4 +557,26 @@ def reconstruct(dataset: Path, cfg: Config) -> dict:
         "coarse_registered_images": coarse_report["registered_images"],
     }
     write_json(dataset / "sfm_report.json", report)
+    _record_sfm_pass(dataset, phase, "dense", mask_policy, report)
+    return report
+
+
+def reconstruct_refined(dataset: Path, cfg: Config) -> dict:
+    """Re-run SfM after GPU HUD refinement has produced the final mask policy."""
+    marker = dataset / "hud_refinement.json"
+    if not marker.is_file():
+        raise ValueError("Run HUD refinement before rebuilding COLMAP with refined masks")
+    if cfg.sfm.max_pose_rotation_deg is None:
+        # Do not re-extract the broad stream: replace only its mask and SfM output.
+        for name in ("colmap", "coarse_colmap"):
+            shutil.rmtree(dataset / name, ignore_errors=True)
+        for name in ("transforms.json", "points3D.ply", "sfm_report.json"):
+            (dataset / name).unlink(missing_ok=True)
+        apply_mask_policy(dataset, "hud_refined")
+        report = reconstruct(dataset, cfg, mask_policy="hud_refined")
+    else:
+        report = reconstruct(dataset, cfg, mask_policy="hud_refined", restart_from_broad=True)
+    state = json.loads(marker.read_text())
+    state["status"] = "sfm_rebuilt"
+    write_json(marker, state)
     return report

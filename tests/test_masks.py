@@ -7,11 +7,13 @@ import pytest
 from gamefield.config import MaskConfig
 from gamefield.io import save_image
 from gamefield.masks import (
+    apply_mask_policy,
     apply_polygons,
     build_masks,
     propose_common_pixels,
     propose_hud,
     propose_hud_candidates,
+    save_mask_policy,
 )
 
 
@@ -83,6 +85,28 @@ def test_candidate_refinement_candidates_and_manual_restore(tmp_path):
     assert np.any((training_mask != 0) & (colmap_mask == 0))
     assert report["mean_colmap_mask_fraction"] > report["mean_mask_fraction"]
     assert (tmp_path / "previews/frame_000000.png").is_file()
+
+
+def test_saved_broad_policy_is_reused_without_dense_redetection(tmp_path):
+    moving_scene(tmp_path)
+    report = build_masks(
+        tmp_path,
+        MaskConfig(mode="auto", analysis_width=160, foreground_component_min_area=1_000_000),
+        candidate_refinement=True,
+    )
+    save_mask_policy(tmp_path, "initial", report=report)
+    expected_train = cv2.imread(str(tmp_path / "masks/frame_000000.png"), 0)
+    expected_colmap = cv2.imread(str(tmp_path / "colmap_masks/frame_000000.png.png"), 0)
+    # Simulate a dense extract whose local temporal evidence would be unlike
+    # the broad stream: applying a policy must inspect neither content nor time.
+    for image in (tmp_path / "images").glob("*.png"):
+        save_image(image, np.full((96, 160, 3), 17, np.uint8))
+    reused = apply_mask_policy(tmp_path, "initial")
+    actual_train = cv2.imread(str(tmp_path / "masks/frame_000003.png"), 0)
+    actual_colmap = cv2.imread(str(tmp_path / "colmap_masks/frame_000003.png.png"), 0)
+    np.testing.assert_array_equal(actual_train, expected_train)
+    np.testing.assert_array_equal(actual_colmap, expected_colmap)
+    assert reused["mask_detection"] == "reused_broad_policy"
 
 
 def test_candidate_growth_does_not_expand_initial_exclusions(tmp_path):

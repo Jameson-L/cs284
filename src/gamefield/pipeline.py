@@ -14,7 +14,7 @@ from pathlib import Path
 from .config import Config
 from .frames import extract_frames
 from .io import run, write_json
-from .masks import build_masks
+from .masks import build_masks, save_mask_policy, save_refined_mask_policy
 from .texture import active_texture, run_texture
 
 
@@ -24,11 +24,17 @@ def safe_name(name: str) -> str:
     return name
 
 
-def execute_workflow(stages: list[tuple[str, Callable]], save: Callable) -> dict:
-    """Run ordered stages, recording the current and failed stage without swallowing errors."""
-    manifest = {"status": "running", "current_stage": None, "completed_stages": []}
+def execute_workflow(
+    stages: list[tuple[str, Callable]], save: Callable, completed_stages: list[str] | None = None
+) -> dict:
+    """Run ordered stages, optionally resuming from a verified completed prefix."""
+    names = [name for name, _ in stages]
+    completed = list(completed_stages or [])
+    if completed != names[:len(completed)]:
+        raise ValueError("Workflow resume state is not an ordered prefix of its stages")
+    manifest = {"status": "running", "current_stage": None, "completed_stages": completed}
     save(manifest)
-    for name, action in stages:
+    for name, action in stages[len(completed):]:
         manifest["current_stage"] = name
         save(manifest)
         try:
@@ -61,8 +67,6 @@ def run_workflow(
     for path in (manual, camera_path):
         if path is not None and not path.is_file():
             raise FileNotFoundError(f"Input file not found: {path}")
-    if cfg.sfm.max_pose_rotation_deg is not None and manual:
-        raise ValueError("Angle refinement cannot preserve manual masks during re-extraction")
     dataset_path, output_path = dataset.resolve(), run_dir.resolve()
     if dataset_path == output_path or dataset_path in output_path.parents or output_path in dataset_path.parents:
         raise ValueError("Dataset and run directory must be separate, non-nested paths")
@@ -75,12 +79,26 @@ def run_workflow(
     stages = [
         ("prepare", lambda: prepare(video, dataset, cfg, manual)),
         ("reconstruct", lambda: reconstruct(dataset, cfg)),
-        ("train", lambda: train(dataset, run_dir, cfg)),
-        ("export", lambda: produce_artifact("export", run_dir)),
-        ("render", lambda: produce_artifact("render", run_dir, camera_path)),
     ]
+    if cfg.train.disagreement_refinement:
+        from .colmap import reconstruct_refined
+
+        preliminary_dir = run_dir.with_name(run_dir.name + "-preliminary")
+        stages.extend(
+            [
+                ("hud_refine", lambda: refine_hud(dataset, preliminary_dir, cfg)),
+                ("reconstruct_refined", lambda: reconstruct_refined(dataset, cfg)),
+            ]
+        )
+    stages.append(("train", lambda: train(dataset, run_dir, cfg)))
     if cfg.texture.enabled:
-        stages.insert(3, ("texture", lambda: run_texture(run_dir, cfg)))
+        stages.append(("texture", lambda: run_texture(run_dir, cfg)))
+    stages.extend(
+        [
+            ("export", lambda: produce_artifact("export", run_dir)),
+            ("render", lambda: produce_artifact("render", run_dir, camera_path)),
+        ]
+    )
     result = execute_workflow(stages, lambda state: write_json(manifest_path, state))
     return {**result, "manifest": str(manifest_path.resolve()), "run_dir": str(run_dir.resolve())}
 
@@ -112,7 +130,9 @@ def prepare(
         suffix = video.suffix.lower() or ".video"
         shutil.copy2(video, dataset / f"source_video{suffix}")
     extract_frames(video, dataset, cfg.extract)
-    return build_masks(dataset, cfg.mask, manual, cfg.train.disagreement_refinement)
+    report = build_masks(dataset, cfg.mask, manual, cfg.train.disagreement_refinement)
+    save_mask_policy(dataset, "initial", report=report)
+    return report
 
 
 def training_command(dataset: Path, run_dir: Path, cfg: Config) -> list[str]:
@@ -160,17 +180,15 @@ def training_command(dataset: Path, run_dir: Path, cfg: Config) -> list[str]:
     return command
 
 
-def train(dataset: Path, run_dir: Path, cfg: Config) -> dict:
+def refine_hud(dataset: Path, preliminary_dir: Path, cfg: Config) -> dict:
+    """Use a preliminary splat to refine candidates, but do not train the final model yet."""
     if not cfg.train.disagreement_refinement:
-        return _train_once(dataset, run_dir, cfg)
+        raise ValueError("HUD refinement is disabled")
     report_path = dataset / "mask_report.json"
     if not report_path.is_file() or not json.loads(report_path.read_text()).get("candidate_refinement"):
         raise ValueError("Prepare a new dataset with disagreement_refinement enabled before SfM")
     if not (dataset / "candidates.png").is_file():
         raise ValueError("Missing candidate mask; prepare a new dataset before SfM")
-    if run_dir.exists():
-        raise FileExistsError("Run already exists; use a new --run-id to preserve checkpoints")
-    preliminary_dir = run_dir.with_name(run_dir.name + "-preliminary")
     if preliminary_dir.exists():
         raise FileExistsError(f"Preliminary run already exists: {preliminary_dir}")
     preliminary_cfg = deepcopy(cfg)
@@ -189,11 +207,25 @@ def train(dataset: Path, run_dir: Path, cfg: Config) -> dict:
          str(cfg.train.disagreement_min_frames), str(cfg.train.disagreement_closing_pixels)],
         preliminary_dir / "refinement.log",
     )
-    result = _train_once(refined_dataset, run_dir, cfg)
-    result["preliminary_run"] = str(preliminary_dir.resolve())
-    result["refinement_report"] = str((refined_dataset / "disagreement_report.json").resolve())
-    write_json(run_dir / "run.json", result)
+    policy = save_refined_mask_policy(dataset, "hud_refined", refined_dataset)
+    result = {
+        "status": "mask_refined",
+        "preliminary_run": str(preliminary_dir.resolve()),
+        "refinement_report": str((refined_dataset / "disagreement_report.json").resolve()),
+        "mask_policy": policy["name"],
+    }
+    write_json(dataset / "hud_refinement.json", result)
     return result
+
+
+def train(dataset: Path, run_dir: Path, cfg: Config) -> dict:
+    if cfg.train.disagreement_refinement:
+        marker = dataset / "hud_refinement.json"
+        if not marker.is_file() or json.loads(marker.read_text()).get("status") != "sfm_rebuilt":
+            raise ValueError(
+                "HUD refinement requires preliminary training followed by refined COLMAP before final training"
+            )
+    return _train_once(dataset, run_dir, cfg)
 
 
 def _train_once(dataset: Path, run_dir: Path, cfg: Config) -> dict:

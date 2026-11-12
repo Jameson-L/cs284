@@ -7,10 +7,17 @@ from gamefield.colmap import (
     camera_to_world,
     export_dataset,
     read_images,
+    reconstruct,
     select_best_pose_component,
     select_smooth_pose_segment,
 )
-from gamefield.config import SfMConfig
+from gamefield.config import Config, SfMConfig
+
+
+def test_guided_matching_settings_are_validated():
+    assert SfMConfig(guided_matching=True, sift_matching_max_ratio=.75)
+    with pytest.raises(ValueError):
+        Config(sfm=SfMConfig(sift_matching_max_ratio=0)).validate()
 
 
 def test_pose_conversion_center_and_axes():
@@ -123,3 +130,25 @@ def test_pose_angle_cap_prefers_smooth_component_over_larger_component(tmp_path)
     model, report = select_best_pose_component([fragmented, smooth], 30)
     assert model.name == "smooth"
     assert report["smooth_track_frames"] == 5
+
+
+def test_dense_reconstruction_records_broad_then_dense_passes(tmp_path, monkeypatch):
+    cfg = Config(sfm=SfMConfig(max_pose_rotation_deg=30))
+    calls = []
+
+    def fake_once(dataset, sfm, **kwargs):
+        calls.append(kwargs.get("root_name", "colmap"))
+        return {"registered_images": 8, "selected_images": 6}
+
+    monkeypatch.setattr("gamefield.colmap._reconstruct_once", fake_once)
+    monkeypatch.setattr(
+        "gamefield.colmap._refine_from_pose_track",
+        lambda dataset, config, policy: {"enabled": True, "mask_policy": policy},
+    )
+    reconstruct(tmp_path, cfg)
+    assert calls == ["coarse_colmap", "colmap"]
+    passes = json.loads((tmp_path / "sfm_passes.json").read_text())["passes"]
+    assert [(item["phase"], item["scope"], item["mask_policy"]) for item in passes] == [
+        ("initial", "broad", "initial"),
+        ("initial", "dense", "initial"),
+    ]

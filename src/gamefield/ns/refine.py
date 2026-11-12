@@ -115,8 +115,14 @@ def refine(dataset, destination, config_path, threshold, frame_fraction, max_fra
         del pipeline
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
-    invalid = candidate_disagreement(votes, candidates, frame_fraction)
-    invalid &= valid_count >= min_frames
+    confirmed = candidate_disagreement(votes, candidates, frame_fraction)
+    observed = valid_count >= min_frames
+    confirmed &= observed
+    # A short dense segment must not silently declare an unevaluated global
+    # candidate to be scene content.  Preserve those pixels as conservative
+    # exclusions until a broad pass can establish otherwise.
+    unresolved = candidates & ~observed
+    invalid = confirmed | unresolved
     if float(invalid.mean()) > max_fraction:
         raise ValueError("Disagreement mask exceeds max_mask_fraction; inspect threshold")
     if destination.exists():
@@ -129,7 +135,9 @@ def refine(dataset, destination, config_path, threshold, frame_fraction, max_fra
     report = {"checkpoints": metadata, "threshold": threshold, "frame_fraction": frame_fraction,
               "min_frames": min_frames, "closing_pixels": closing_pixels,
               "candidate_fraction": float(candidates.mean()),
-              "confirmed_candidate_fraction": float(invalid.mean()),
+              "confirmed_candidate_fraction": float(confirmed.mean()),
+              "unresolved_candidate_fraction": float(unresolved.mean()),
+              "final_candidate_fraction": float(invalid.mean()),
               "cleanup_scope": "global_final_training_mask", "evaluation_masks": "unchanged"}
     write_json(destination / "disagreement_report.json", report)
     return report

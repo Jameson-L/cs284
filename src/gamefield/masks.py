@@ -5,6 +5,7 @@ All masks use 255=valid scene, 0=ignore. RGB images are never blacked out.
 
 import itertools
 import json
+import shutil
 from pathlib import Path
 
 import cv2
@@ -12,6 +13,127 @@ import numpy as np
 
 from .config import MaskConfig
 from .io import read_rgb, save_image, write_json
+
+_POLICY_ROOT = "mask_policies"
+
+
+def _policy_dir(dataset: Path, name: str) -> Path:
+    if not name or "/" in name or "\\" in name:
+        raise ValueError("Mask policy name must be a simple directory name")
+    return dataset / _POLICY_ROOT / name
+
+
+def _single_mask(path: Path, label: str) -> np.ndarray:
+    masks = sorted(path.glob("*.png"))
+    if not masks:
+        raise ValueError(f"Missing {label}")
+    mask = cv2.imread(str(masks[0]), cv2.IMREAD_GRAYSCALE)
+    if mask is None:
+        raise ValueError(f"Could not read {label}: {masks[0]}")
+    return mask
+
+
+def save_mask_policy(dataset: Path, name: str, *, report: dict | None = None) -> dict:
+    """Snapshot the one global screen-space mask used for every extracted frame."""
+    root = _policy_dir(dataset, name)
+    if root.exists():
+        shutil.rmtree(root)
+    root.mkdir(parents=True)
+    training = _single_mask(dataset / "masks", "training masks")
+    colmap = _single_mask(dataset / "colmap_masks", "COLMAP masks")
+    if training.shape != colmap.shape:
+        raise ValueError("Training and COLMAP masks have different dimensions")
+    save_image(root / "training_mask.png", training)
+    save_image(root / "colmap_mask.png", colmap)
+    for asset in ("candidates.png", "foreground_patch.png"):
+        source = dataset / asset
+        if source.is_file():
+            shutil.copy2(source, root / asset)
+    if report is None:
+        report = json.loads((dataset / "mask_report.json").read_text())
+    write_json(root / "report.json", report)
+    return {"name": name, "shape": list(training.shape), "directory": str(root)}
+
+
+def apply_mask_policy(dataset: Path, name: str) -> dict:
+    """Apply a previously detected global mask without examining current frames."""
+    root = _policy_dir(dataset, name)
+    training = cv2.imread(str(root / "training_mask.png"), cv2.IMREAD_GRAYSCALE)
+    colmap = cv2.imread(str(root / "colmap_mask.png"), cv2.IMREAD_GRAYSCALE)
+    report_path = root / "report.json"
+    if training is None or colmap is None or not report_path.is_file():
+        raise ValueError(f"Incomplete saved mask policy: {name}")
+    if training.shape != colmap.shape:
+        raise ValueError(f"Saved mask policy has inconsistent dimensions: {name}")
+    images = sorted((dataset / "images").glob("*.png"))
+    if len(images) < 3:
+        raise ValueError("Extract frames before applying a mask policy")
+    for image in images:
+        if read_rgb(image).shape[:2] != training.shape:
+            raise ValueError(
+                f"Saved mask policy {name} has shape {training.shape}, but {image.name} differs"
+            )
+    for directory in (dataset / "masks", dataset / "colmap_masks", dataset / "previews"):
+        shutil.rmtree(directory, ignore_errors=True)
+    for image in images:
+        save_image(dataset / "masks" / image.name, training)
+        # COLMAP appends .png to the input filename when looking up masks.
+        save_image(dataset / "colmap_masks" / (image.name + ".png"), colmap)
+    for asset in ("candidates.png", "foreground_patch.png"):
+        source = root / asset
+        destination = dataset / asset
+        if source.is_file():
+            shutil.copy2(source, destination)
+        else:
+            destination.unlink(missing_ok=True)
+    report = json.loads(report_path.read_text())
+    report.update(
+        {
+            "frames": len(images),
+            "mean_mask_fraction": float((training == 0).mean()),
+            "max_mask_fraction": float((training == 0).mean()),
+            "mean_colmap_mask_fraction": float((colmap == 0).mean()),
+            "max_colmap_mask_fraction": float((colmap == 0).mean()),
+            "mask_policy": name,
+            "mask_detection": "reused_broad_policy",
+        }
+    )
+    write_json(dataset / "mask_report.json", report)
+    return report
+
+
+def save_refined_mask_policy(dataset: Path, name: str, refinement_dir: Path) -> dict:
+    """Turn dense HUD disagreement evidence into a final global SfM mask policy."""
+    initial = _policy_dir(dataset, "initial")
+    initial_training = cv2.imread(str(initial / "training_mask.png"), cv2.IMREAD_GRAYSCALE)
+    refined = _single_mask(refinement_dir / "refined_masks", "refined training masks")
+    report_path = refinement_dir / "disagreement_report.json"
+    if initial_training is None or not report_path.is_file():
+        raise ValueError("HUD refinement did not produce the assets required for a refined mask policy")
+    if initial_training.shape != refined.shape:
+        raise ValueError("HUD refinement mask dimensions differ from the broad mask policy")
+    initial_report = json.loads((initial / "report.json").read_text())
+    refinement_report = json.loads(report_path.read_text())
+    report = {
+        **initial_report,
+        "candidate_refinement": False,
+        "candidate_policy": "refined_hard",
+        "candidate_fraction": refinement_report["final_candidate_fraction"],
+        "hud_refinement": refinement_report,
+    }
+    root = _policy_dir(dataset, name)
+    if root.exists():
+        shutil.rmtree(root)
+    root.mkdir(parents=True)
+    save_image(root / "training_mask.png", refined)
+    # After refinement, only confirmed HUD remains excluded, so SfM and
+    # final training use the identical policy.
+    save_image(root / "colmap_mask.png", refined)
+    foreground = initial / "foreground_patch.png"
+    if foreground.is_file():
+        shutil.copy2(foreground, root / "foreground_patch.png")
+    write_json(root / "report.json", report)
+    return {"name": name, "shape": list(refined.shape), "report": report}
 
 
 def propose_common_pixels(images: list[Path], cfg: MaskConfig) -> tuple[np.ndarray, dict]:
