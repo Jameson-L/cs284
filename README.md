@@ -176,6 +176,18 @@ modal run --detach modal_app.py --action train --scene scene \
 
 Wait for each detached job to finish in the Modal dashboard before launching the dependent stage. Reconstruction checks the largest connected COLMAP model, requires at least 12 registered images and a 50% registration fraction, and reports dropped frames and mean sparse-point reprojection error. Thresholds are configurable; lowering them does not fix bad poses. Review the report and inspect preliminary renders for misalignment.
 
+### SfM matching controls
+
+`sfm.overlap` is configurable in every YAML config and is passed to COLMAP's
+sequential matcher. It is a frame-count limit, not an angle limit: at 4 FPS,
+`overlap: 15` lets COLMAP consider pairs up to 3.75 seconds apart. Lower it to
+`3`–`5` when the video is genuinely continuous but repeated game geometry makes
+distant frames look deceptively similar; raise it only when consecutive views
+do not overlap enough. The default matching policy is `sift_matching_max_ratio:
+0.75` plus `guided_matching: true`. In the Minecraft 3 four-setting sweep this
+registered every input frame and had the fewest large pose jumps. These options
+improve correspondence verification but do not impose a temporal pose prior.
+
 For videos with abrupt turns or repeated game geometry, opt into coarse-to-fine pose-track refinement:
 
 ```yaml

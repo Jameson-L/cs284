@@ -155,6 +155,10 @@ class SfMConfig:
     matcher: str = "sequential"
     overlap: int = 15
     focal_length_factor: float = 1.2
+    # The Minecraft sweep found this conservative SIFT setting substantially
+    # reduced pose discontinuities while preserving registration coverage.
+    sift_matching_max_ratio: float = 0.75
+    guided_matching: bool = True
     min_registered_fraction: float = 0.5
     min_registered_images: int = 12
     holdout_every: int = 8
@@ -232,6 +236,10 @@ class Config:
             raise ValueError("Need holdout_every >= 3 and min_registered_images >= 3")
         if not 0 < s.min_registered_fraction <= 1 or s.focal_length_factor <= 0:
             raise ValueError("Invalid SfM quality threshold/focal length factor")
+        if not 0 < s.sift_matching_max_ratio <= 1:
+            raise ValueError("sift_matching_max_ratio must be in (0, 1]")
+        if not isinstance(s.guided_matching, bool):
+            raise TypeError("guided_matching must be true or false")
         if s.max_pose_rotation_deg is not None and not 0 < s.max_pose_rotation_deg < 180:
             raise ValueError("max_pose_rotation_deg must be between 0 and 180 when set")
         if t.method not in {"splatfacto", "game-splat", "game-splat-baseline"}:

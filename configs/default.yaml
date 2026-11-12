@@ -29,8 +29,10 @@ mask:
   foreground_component_min_area: 24
 sfm:
   matcher: sequential  # exhaustive for short unordered captures
-  overlap: 15
+  overlap: 15  # max temporal frame distance considered for a pair
   focal_length_factor: 1.2
+  sift_matching_max_ratio: 0.75  # stricter than COLMAP's 0.80 default
+  guided_matching: true
   min_registered_fraction: 0.5
   min_registered_images: 12
   holdout_every: 8
