@@ -1,57 +1,49 @@
-extract:
-  fps: 6.0
-  max_frames: 300
-  max_width: 1280
-  start_seconds: 0.0
-  duration_seconds: null
-  min_blur_score: 0.0
-  min_frame_difference: 0.0
-mask:
-  mode: auto  # auto, common, manual, none
-  sample_count: 48
-  analysis_width: 640
-  temporal_std_threshold: 0.025
-  edge_persistence: 0.80
-  candidate_edge_persistence: 0.50
-  candidate_dilation_pixels: 12
-  border_fraction: 0.25
-  detect_center: true
-  center_radius: 0.035  # radius in normalized screen coordinates
-  max_mask_fraction: 0.45
-  foreground_sample_count: 32
-  foreground_analysis_width: 256
-  foreground_shift_radius: 14
-  foreground_patch_size: 13
-  foreground_min_motion_pixels: 1.0
-  foreground_score_quantile: 0.78
-  foreground_minimum_score: 0.22
-  foreground_dilation_pixels: 4
-  foreground_component_min_area: 24
-sfm:
-  matcher: sequential  # exhaustive for short unordered captures
-  overlap: 15  # max temporal frame distance considered for a pair
-  focal_length_factor: 1.2
-  sift_matching_max_ratio: 0.75  # stricter than COLMAP's 0.80 default
-  guided_matching: true
-  min_registered_fraction: 0.5
-  min_registered_images: 12
-  holdout_every: 8
-  max_pose_rotation_deg: null  # optional coarse-to-fine pose-track selection
 train:
-  method: splatfacto
   iterations: 30000
   seed: 42
-  refine_poses: false
-  disagreement_refinement: false
-  preliminary_iterations: 5000
-  disagreement_threshold: 0.15  # mean absolute RGB error, range 0–1
-  disagreement_frame_fraction: 0.6
-  disagreement_checkpoints: 2
-  disagreement_min_frames: 3
-  disagreement_closing_pixels: 2
+  keep_checkpoints: false
 
-# Optional post-training Gaussian template reuse; see docs/texture-refinement.md.
 texture:
-  enabled: false
-  method: independent_template
-  compare_methods: []
+  method: shared_material
+  compare_methods: [independent_template]
+  maximum_matches: 32
+  atlas_frames: 32
+  maximum_planes: 8
+  atlas_size: 896
+  period_phase_steps: 4
+  period_tolerance: 0.03
+  chart_size: 96
+  ownership_views: 4
+  minimum_ownership: 0.95
+  minimum_seen_views: 2
+  minimum_primitives: 32
+  maximum_template_gaussians: 4096
+  local_depth_tolerance: 0.1
+  maximum_gaussian_size: 0.3
+  minimum_opacity: 0.03
+  maximum_instance_rotation: 15.0
+  on_no_match: skip
+  iterations: 2000
+  warmup: 200
+  seed: 46
+  decay: true
+  final_lr_factor: 0.1
+  unfreeze_ramp: 50
+  color_lr: 0.002
+  harmonic_lr: 0.0002
+  geometry_lr: 0.003
+  opacity_lr: 0.003
+  pose_lr: 0.01
+  lighting_lr: 0.005
+  pose_translation_limit: 0.1
+  pose_rotation_limit: 5.0
+  tangent_offset_limit: 0.5
+  normal_offset_limit: 0.1
+  scale_limit: 1.5
+  rotation_limit: 15.0
+  opacity_limit: 4.0
+  light_gain_limit: 0.3
+  light_bias_limit: 0.1
+  geometry_regularization: 0.0001
+  color_regularization: 1.0e-05
+  lighting_regularization: 0.0001

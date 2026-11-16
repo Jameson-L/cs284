@@ -57,20 +57,20 @@ def test_real_backend_no_match_policy_preserves_baseline_and_never_fits(tmp_path
     data = SimpleNamespace(model=model, checkpoint_path=checkpoint, step=17,
                            dataset_path=tmp_path, config_path=tmp_path/"config.yml")
     monkeypatch.setattr(texture_refine, "PriorScene", lambda **kwargs: data)
-    monkeypatch.setattr(texture_refine, "export_ply", lambda model, path, **kwargs: path.write_bytes(b"exact-baseline"))
+    monkeypatch.setattr(texture_refine, "export_gaussian_ply", lambda model, path, **kwargs: path.write_bytes(b"exact-baseline"))
     monkeypatch.setattr(texture_refine, "read_gaussian_ply", lambda path: {"means": np.zeros((2, 3), np.float32)})
     attempts = []
 
-    def discover(strategy, scene, output, cfg):
-        attempts.append(strategy)
+    def discover(scene, output, cfg):
+        attempts.append("periodic")
         output.mkdir(parents=True)
         (output/"surface_matches.json").write_text(json.dumps({"verified": []}))
         return {"output": str(output)}
 
-    monkeypatch.setattr(texture_refine, "_discover", discover)
+    monkeypatch.setattr(texture_refine, "discover_repeated_material", discover)
     monkeypatch.setattr(texture_refine, "run_shared_template", lambda *a, **kw: pytest.fail("No-match path must not fit"))
     output = tmp_path/"result"; output.mkdir()
-    cfg = TextureConfig(enabled=True, discovery="auto", on_no_match=policy)
+    cfg = TextureConfig(on_no_match=policy)
     if policy == "error":
         with pytest.raises(NoTextureCandidates):
             texture_refine.refine_texture(tmp_path, output, cfg)
@@ -79,5 +79,5 @@ def test_real_backend_no_match_policy_preserves_baseline_and_never_fits(tmp_path
         assert result["status"] == "skipped" and result["baseline_unchanged"]
         assert (output/"splat.ply").read_bytes() == b"exact-baseline"
         assert not result["test_views_evaluated"]
-    assert attempts == ["periodic", "quads", "planes", "features"]
+    assert attempts == ["periodic"]
     torch.testing.assert_close(model.gauss_params["means"], original["means"])

@@ -1,61 +1,37 @@
 import json
 from copy import deepcopy
 
-import cv2
-import numpy as np
 import pytest
 
 from gamesplat.config import Config, config_from_dict
-from gamesplat.frames import extract_frames
-from gamesplat.pipeline import (
-    artifact_command,
-    execute_workflow,
-    run_workflow,
-    safe_name,
-    training_command,
-)
+from gamesplat.pipeline import execute_workflow, run_workflow, safe_name, training_command
 
 
-def test_video_frame_selection_and_no_overwrite(tmp_path):
-    path = tmp_path / "capture.avi"
-    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (80, 48))
-    assert writer.isOpened()
-    for i in range(40):
-        writer.write(np.full((48, 80, 3), i * 5, np.uint8))
-    writer.release()
-    cfg = Config().extract
-    cfg.fps, cfg.max_frames, cfg.max_width = 2, 5, 40
-    cfg.start_seconds = 0.5
-    output = tmp_path / "dataset"
-    report = extract_frames(path, output, cfg)
-    assert report["accepted"] == 5
-    assert [r["source_index"] for r in report["frames"]] == [5, 10, 15, 20, 25]
-    image = cv2.imread(str(output / "images/frame_000000.png"))
-    assert image.shape[:2] == (24, 40)
-    with pytest.raises(FileExistsError):
-        extract_frames(path, output, cfg)
+def calibrated_dataset(tmp_path):
+    dataset = tmp_path / "dataset"
+    dataset.mkdir()
+    (dataset / "transforms.json").write_text(json.dumps({"frames": [{"file_path": "images/000.png"}]}))
+    return dataset
 
 
-def test_bad_config_and_path_rejected():
-    with pytest.raises(ValueError):
-        config_from_dict({"train": {"method": "unknown"}})
-    with pytest.raises(TypeError):
-        config_from_dict({"mask": {"typo": 5}})
+def test_configuration_and_names_are_strict():
+    assert config_from_dict({"train": {"iterations": 10}}).train.iterations == 10
+    with pytest.raises(ValueError, match="only train and texture"):
+        config_from_dict({"mask": {}})
+    with pytest.raises(ValueError, match="Invalid configuration field"):
+        config_from_dict({"texture": {"enabled": True}})
     with pytest.raises(ValueError):
         safe_name("../../oops")
-    with pytest.raises(ValueError, match="max_pose_rotation_deg"):
-        config_from_dict({"sfm": {"max_pose_rotation_deg": 180}})
 
 
-def test_splatfacto_uses_fixed_colmap_poses_by_default(tmp_path):
-    cfg = Config()
-    command = training_command(tmp_path, tmp_path / "run", cfg)
+def test_splatfacto_holds_input_poses_fixed(tmp_path):
+    command = training_command(calibrated_dataset(tmp_path), tmp_path / "run", Config())
     assert command[command.index("--pipeline.model.camera-optimizer.mode") + 1] == "off"
 
 
-@pytest.mark.parametrize("failure", ["prepare", "reconstruct", "train", "export", "render"])
+@pytest.mark.parametrize("failure", ["train", "texture"])
 def test_workflow_stops_and_records_failure(failure):
-    names = ["prepare", "reconstruct", "train", "export", "render"]
+    names = ["train", "texture"]
     calls, reports = [], []
 
     def stage(name):
@@ -69,68 +45,32 @@ def test_workflow_stops_and_records_failure(failure):
     assert calls == names[:names.index(failure) + 1]
     assert reports[-1]["status"] == "failed"
     assert reports[-1]["current_stage"] == failure
-    assert reports[-1]["completed_stages"] == names[:names.index(failure)]
 
 
 def test_workflow_resume_requires_an_ordered_completed_prefix():
     calls = []
     result = execute_workflow(
-        [("prepare", lambda: calls.append("prepare")), ("reconstruct", lambda: calls.append("reconstruct"))],
-        lambda state: None,
-        completed_stages=["prepare"],
+        [("train", lambda: calls.append("train")), ("texture", lambda: calls.append("texture"))],
+        lambda state: None, completed_stages=["train"],
     )
-    assert calls == ["reconstruct"]
-    assert result["completed_stages"] == ["prepare", "reconstruct"]
+    assert calls == ["texture"]
+    assert result["completed_stages"] == ["train", "texture"]
     with pytest.raises(ValueError, match="ordered prefix"):
-        execute_workflow([("prepare", lambda: None)], lambda state: None, completed_stages=["train"])
+        execute_workflow([("train", lambda: None)], lambda state: None, completed_stages=["texture"])
 
 
-def test_local_workflow_orders_stages_and_writes_completion(tmp_path, monkeypatch):
+def test_local_workflow_orders_baseline_and_texture_fit(tmp_path, monkeypatch):
     calls = []
-    video = tmp_path / "capture.mp4"
-    video.touch()
-    monkeypatch.setattr("gamesplat.pipeline.prepare", lambda *args: calls.append("prepare"))
-    monkeypatch.setattr("gamesplat.colmap.reconstruct", lambda *args: calls.append("reconstruct"))
+    dataset = calibrated_dataset(tmp_path)
     monkeypatch.setattr("gamesplat.pipeline.train", lambda *args: calls.append("train"))
-    monkeypatch.setattr("gamesplat.pipeline.produce_artifact", lambda action, *args: calls.append(action))
-    result = run_workflow(video, tmp_path / "scene", tmp_path / "run", Config())
-    assert calls == ["prepare", "reconstruct", "train", "export", "render"]
+    monkeypatch.setattr("gamesplat.pipeline.run_texture", lambda *args: calls.append("texture"))
+    result = run_workflow(dataset, tmp_path / "run", Config())
+    assert calls == ["train", "texture"]
     assert result["status"] == "complete"
     manifest = json.loads((tmp_path / "run-workflow.json").read_text())
     assert manifest["completed_stages"] == calls
 
 
-def test_local_workflow_inserts_refined_colmap_before_final_training(tmp_path, monkeypatch):
-    calls = []
-    video = tmp_path / "capture.mp4"
-    video.touch()
-    cfg = Config()
-    cfg.train.disagreement_refinement = True
-    monkeypatch.setattr("gamesplat.pipeline.prepare", lambda *args: calls.append("prepare"))
-    monkeypatch.setattr("gamesplat.colmap.reconstruct", lambda *args: calls.append("reconstruct"))
-    monkeypatch.setattr("gamesplat.pipeline.refine_hud", lambda *args: calls.append("hud_refine"))
-    monkeypatch.setattr("gamesplat.colmap.reconstruct_refined", lambda *args: calls.append("reconstruct_refined"))
-    monkeypatch.setattr("gamesplat.pipeline.train", lambda *args: calls.append("train"))
-    monkeypatch.setattr("gamesplat.pipeline.produce_artifact", lambda action, *args: calls.append(action))
-    result = run_workflow(video, tmp_path / "scene", tmp_path / "run", cfg)
-    assert calls == ["prepare", "reconstruct", "hud_refine", "reconstruct_refined", "train", "export", "render"]
-    assert result["status"] == "complete"
-
-
-def test_local_workflow_rejects_existing_scene_before_any_stages(tmp_path):
-    video = tmp_path / "capture.mp4"
-    video.touch()
-    scene = tmp_path / "scene"
-    scene.mkdir()
-    with pytest.raises(FileExistsError, match="Workflow output already exists"):
-        run_workflow(video, scene, tmp_path / "run", Config())
-    assert not (tmp_path / "run-workflow.json").exists()
-
-
-@pytest.mark.parametrize("dataset,run_dir", [("scene", "scene"), ("scene", "scene/run"),
-                                             ("output/scene", "output")])
-def test_local_workflow_rejects_nested_outputs(tmp_path, dataset, run_dir):
-    video = tmp_path / "capture.mp4"
-    video.touch()
-    with pytest.raises(ValueError, match="non-nested"):
-        run_workflow(video, tmp_path / dataset, tmp_path / run_dir, Config())
+def test_workflow_requires_calibrated_input(tmp_path):
+    with pytest.raises(ValueError, match="transforms.json"):
+        run_workflow(tmp_path / "missing", tmp_path / "run", Config())

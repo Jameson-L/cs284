@@ -7,10 +7,17 @@ import numpy as np
 import torch
 
 from gamesplat.io import save_image, write_json
-from gamesplat.ns.quad_prior import world_grid
 from gamesplat.ns.texture_prior import PriorScene, sampling_scale
 from gamesplat.plane_textures import dominant_planes, planar_grid, repeated_atlas_patches
 from gamesplat.texture_prior import correlation, detail_correlation, pixel_visible, sample_at
+
+
+def world_grid(corners, size):
+    corners = np.asarray(corners, np.float32)
+    u = np.linspace(0, 1, size, dtype=np.float32)
+    y, x = np.meshgrid(u, u, indexing="ij")
+    weights = np.stack([(1-x)*(1-y), x*(1-y), x*y, (1-x)*y], -1)
+    return np.einsum("hwi,ij->hwj", weights, corners)
 
 
 def discover_planar_repeats(output, frames=24, maximum_planes=8, maximum_records=32,

@@ -1,4 +1,0 @@
-# Optional post-training stage. Other pipeline sections use their defaults.
-texture:
-  enabled: true
-  method: shared_material

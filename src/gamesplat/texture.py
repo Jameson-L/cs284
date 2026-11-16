@@ -48,14 +48,8 @@ def active_texture(run_dir):
 
 
 def run_texture(run_dir, cfg, output=None):
-    """Refine one completed run and activate its explicitly configured method.
-
-    The source checkpoint and dataset are read-only. Expected no-match outcomes
-    can retain an exact baseline PLY; unexpected errors remain workflow errors.
-    """
+    """Refine one completed Gaussian run and activate its selected method."""
     cfg.validate()
-    if not cfg.texture.enabled:
-        raise ValueError("Set texture.enabled: true to run texture refinement")
     run_dir = Path(run_dir).resolve()
     manifest_path = run_dir/"run.json"
     manifest = json.loads(manifest_path.read_text())

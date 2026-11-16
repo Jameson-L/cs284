@@ -1,8 +1,41 @@
 """Read the standard binary float Gaussian PLYs exported by this pipeline."""
 
 from pathlib import Path
+from collections import OrderedDict
 
 import numpy as np
+
+
+def export_gaussian_ply(model, path, filter_opacity=True):
+    """Write Nerfstudio Gaussian parameters as a standard Gaussian-splat PLY."""
+    import torch
+
+    from nerfstudio.scripts.exporter import ExportGaussianSplat
+
+    arrays = OrderedDict()
+    with torch.no_grad():
+        positions = model.means.cpu().numpy()
+        count = len(positions)
+        for index, name in enumerate(("x", "y", "z")):
+            arrays[name] = positions[:, index]
+        for name in ("nx", "ny", "nz"):
+            arrays[name] = np.zeros(count, np.float32)
+        dc = model.shs_0.cpu().numpy()
+        for index in range(3):
+            arrays[f"f_dc_{index}"] = dc[:, index]
+        rest = model.shs_rest.transpose(1, 2).contiguous().cpu().numpy().reshape(count, -1)
+        for index in range(rest.shape[1]):
+            arrays[f"f_rest_{index}"] = rest[:, index]
+        arrays["opacity"] = model.opacities.detach().cpu().numpy().reshape(count)
+        for prefix, data in (("scale", model.scales), ("rot", model.quats)):
+            values = data.detach().cpu().numpy()
+            for index in range(values.shape[1]):
+                arrays[f"{prefix}_{index}"] = values[:, index]
+        keep = arrays["opacity"] > -5.5373 if filter_opacity else np.ones(count, bool)
+        for values in arrays.values():
+            keep &= np.isfinite(values)
+        ExportGaussianSplat.write_ply(str(path), int(keep.sum()),
+                                      OrderedDict((key, value[keep]) for key, value in arrays.items()))
 
 
 def read_gaussian_ply(path):

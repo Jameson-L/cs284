@@ -9,9 +9,8 @@ import numpy as np
 import torch
 import yaml
 
-from gamesplat.gaussian_ply import read_gaussian_ply
+from gamesplat.gaussian_ply import export_gaussian_ply, read_gaussian_ply
 from gamesplat.io import write_json
-from gamesplat.ns.material_refine import export_ply
 from gamesplat.ns.shared_template import run_shared_template
 from gamesplat.ns.texture_prior import PriorScene, audit_observations
 from gamesplat.texture import NoTextureCandidates, file_sha256
@@ -72,36 +71,20 @@ def verify_inference_export(data, config_path, values):
     return error
 
 
-def _discover(strategy, data, output, cfg):
-    if strategy == "periodic":
-        from gamesplat.ns.plane_prior import discover_planar_repeats
-        from gamesplat.periodic_textures import discover_cached_materials
+def discover_repeated_material(data, output, cfg):
+    """Build rectified dominant-plane atlases and certify periodic repetitions."""
+    from gamesplat.ns.plane_prior import discover_planar_repeats
+    from gamesplat.periodic_textures import discover_cached_materials
 
-        cache = output.parent/"atlases"
-        discover_planar_repeats(cache, data=data, frames=cfg.atlas_frames,
-                                maximum_planes=cfg.maximum_planes, atlas_size=cfg.atlas_size,
-                                build_atlases_only=True)
-        return discover_cached_materials(cache, output, phase_steps=cfg.period_phase_steps,
-                                        period_tolerance=cfg.period_tolerance,
-                                        maximum_receivers=max(1, cfg.maximum_matches//2))
-    if strategy == "quads":
-        from gamesplat.ns.quad_prior import discover_quad_instances
-
-        return discover_quad_instances(output, data=data, frames=cfg.discovery_frames,
-                                       maximum_records=cfg.maximum_matches,
-                                       minimum_correlation=cfg.minimum_correlation)
-    if strategy == "planes":
-        from gamesplat.ns.plane_prior import discover_planar_repeats
-
-        return discover_planar_repeats(output, data=data, frames=cfg.atlas_frames,
-                                      maximum_records=cfg.maximum_matches, maximum_planes=cfg.maximum_planes,
-                                      atlas_size=cfg.atlas_size)
-    from gamesplat.ns.surface_refine import run_surface_pilot
-
-    return run_surface_pilot(data.config_path, data.dataset_path, output, data=data,
-                             discovery_only=True, discovery_frames=cfg.discovery_frames,
-                             patch_size=cfg.patch_size, maximum_pairs=min(cfg.maximum_matches, 24),
-                             minimum_detail_correlation=.65)
+    atlas_root = output.parent / "atlases"
+    discover_planar_repeats(
+        atlas_root, data=data, frames=cfg.atlas_frames, maximum_planes=cfg.maximum_planes,
+        atlas_size=cfg.atlas_size, build_atlases_only=True,
+    )
+    return discover_cached_materials(
+        atlas_root, output, phase_steps=cfg.period_phase_steps, period_tolerance=cfg.period_tolerance,
+        maximum_receivers=max(1, cfg.maximum_matches // 2),
+    )
 
 
 def refine_texture(run_dir, output, cfg):
@@ -110,7 +93,7 @@ def refine_texture(run_dir, output, cfg):
     original = {key: value.detach().clone() for key, value in data.model.gauss_params.items()}
     checkpoint_hash = file_sha256(data.checkpoint_path)
     baseline = output/"baseline.ply"
-    export_ply(data.model, baseline, filter_opacity=False)
+    export_gaussian_ply(data.model, baseline, filter_opacity=False)
     baseline_values = read_gaussian_ply(baseline)
     if any(not np.array_equal(baseline_values[k], v.cpu().numpy()) for k, v in original.items()):
         raise ValueError("Baseline PLY export changed the source Gaussian representation")
@@ -120,65 +103,59 @@ def refine_texture(run_dir, output, cfg):
                   "transforms_sha256": file_sha256(data.dataset_path/"transforms.json"),
                   "scope": "one strongest eligible repeated-patch pair; training images only",
                   "test_views_evaluated": False}
-    strategies = ("periodic", "quads", "planes", "features") if cfg.discovery == "auto" else (cfg.discovery,)
-    attempts = []
-    for strategy in strategies:
-        # Ownership audits and every fit start from the unchanged source model.
-        data.model.gauss_params = torch.nn.ParameterDict(
-            {k: torch.nn.Parameter(v.clone(), requires_grad=False) for k, v in original.items()})
-        root = output/strategy
-        try:
-            result = _discover(strategy, data, root/"discovery", cfg)
-        except NoTextureCandidates as exc:
-            attempts.append({"strategy": strategy, "verified_matches": 0, "reason": str(exc)})
-            continue
-        records = json.loads((root/"discovery"/"surface_matches.json").read_text())["verified"]
-        attempt = {"strategy": strategy, "discovery": result, "verified_matches": len(records)}
-        attempts.append(attempt)
-        if not records:
-            attempt["reason"] = "no geometrically verified image matches"
-            continue
-        audit_path, ownership_path = root/"observations", root/"ownership"
+    data.model.gauss_params = torch.nn.ParameterDict(
+        {key: torch.nn.Parameter(value.clone(), requires_grad=False) for key, value in original.items()}
+    )
+    root = output / "periodic"
+    attempt = {"discovery": discover_repeated_material(data, root / "discovery", cfg)}
+    records = json.loads((root / "discovery" / "surface_matches.json").read_text())["verified"]
+    attempt["verified_matches"] = len(records)
+    if records:
+        audit_path, ownership_path = root / "observations", root / "ownership"
         audit_observations(audit_path, data=data, size=cfg.chart_size,
-                           reference_path=root/"discovery", local_depth_tolerance=cfg.local_depth_tolerance)
-        with np.load(audit_path/"observations.npz") as observations:
+                           reference_path=root / "discovery", local_depth_tolerance=cfg.local_depth_tolerance)
+        with np.load(audit_path / "observations.npz") as observations:
             candidates, _ = build_prior_candidates(observations, whole_chart=True, fuse_views=True)
-        if not candidates:
-            attempt["reason"] = "no whole-chart matches with a global donor sampling advantage"
-            continue
-        audit_primitive_kwargs = {"audit": "observations", "audit_path": audit_path,
-                                  "data": data, "maximum_views": cfg.ownership_views}
-        from gamesplat.ns.texture_ownership import audit_primitive_ownership
+        if candidates:
+            from gamesplat.ns.texture_ownership import audit_primitive_ownership
 
-        audit_primitive_ownership(ownership_path, **audit_primitive_kwargs)
-        methods = [cfg.method, *cfg.compare_methods]
-        try:
-            fitted = run_shared_template(root/"fit", audit="observations", data=data,
-                        audit_path=audit_path, ownership_path=ownership_path, native=False,
-                        methods=methods, settings=cfg)
-        except NoTextureCandidates as exc:
-            attempt["reason"] = str(exc)
-            continue
-        for method in methods:
-            shutil.copyfile(root/"fit"/f"{method}.ply", output/f"{method}.ply")
-        shutil.copyfile(output/f"{cfg.method}.ply", output/"splat.ply")
-        values = read_gaussian_ply(output/"splat.ply")
-        data.model.gauss_params = torch.nn.ParameterDict({
-            k: torch.nn.Parameter(torch.as_tensor(v, device=data.device), requires_grad=False)
-            for k, v in values.items()})
-        config_path, checkpoint_path = write_inference_checkpoint(data, values, output)
-        reload_error = verify_inference_export(data, config_path, values)
-        if file_sha256(data.checkpoint_path) != checkpoint_hash:
-            raise RuntimeError("Source checkpoint changed during refinement")
-        write_json(output/"preparation.json", {**provenance, "attempts": attempts})
-        return {**provenance, "status": "complete", "ply_path": str(output/"splat.ply"),
-                "config_path": str(config_path), "checkpoint_path": str(checkpoint_path),
-                "ply_sha256": file_sha256(output/"splat.ply"), "reload_max_rgb_error": reload_error,
-                "methods": methods, "fits": fitted["results"], "fit_path": str(root/"fit"), "attempts": attempts}
-    reason = "; ".join(f"{a['strategy']}: {a['reason']}" for a in attempts)
+            audit_primitive_ownership(ownership_path, audit="observations", audit_path=audit_path,
+                                      data=data, maximum_views=cfg.ownership_views)
+            methods = [cfg.method, *cfg.compare_methods]
+            try:
+                fitted = run_shared_template(root / "fit", audit="observations", data=data,
+                                              audit_path=audit_path, ownership_path=ownership_path,
+                                              native=False, methods=methods, settings=cfg)
+            except NoTextureCandidates as exc:
+                attempt["reason"] = str(exc)
+            else:
+                for method in methods:
+                    shutil.copyfile(root / "fit" / f"{method}.ply", output / f"{method}.ply")
+                shutil.copyfile(output / f"{cfg.method}.ply", output / "splat.ply")
+                values = read_gaussian_ply(output / "splat.ply")
+                data.model.gauss_params = torch.nn.ParameterDict({
+                    key: torch.nn.Parameter(torch.as_tensor(value, device=data.device), requires_grad=False)
+                    for key, value in values.items()
+                })
+                config_path, checkpoint_path = write_inference_checkpoint(data, values, output)
+                reload_error = verify_inference_export(data, config_path, values)
+                if file_sha256(data.checkpoint_path) != checkpoint_hash:
+                    raise RuntimeError("Source checkpoint changed during refinement")
+                write_json(output / "preparation.json", {**provenance, "attempt": attempt})
+                return {**provenance, "status": "complete", "ply_path": str(output / "splat.ply"),
+                        "config_path": str(config_path), "checkpoint_path": str(checkpoint_path),
+                        "ply_sha256": file_sha256(output / "splat.ply"), "reload_max_rgb_error": reload_error,
+                        "methods": methods, "fits": fitted["results"], "fit_path": str(root / "fit"),
+                        "attempt": attempt}
+
+        else:
+            attempt["reason"] = "no whole-chart matches with a global donor sampling advantage"
+    else:
+        attempt["reason"] = "no geometrically verified image matches"
+    reason = attempt["reason"]
     if cfg.on_no_match == "error":
         raise NoTextureCandidates(reason)
     shutil.copyfile(baseline, output/"splat.ply")
-    return {**provenance, "status": "skipped", "reason": reason, "attempts": attempts,
+    return {**provenance, "status": "skipped", "reason": reason, "attempt": attempt,
             "ply_path": str(output/"splat.ply"), "config_path": str(data.config_path),
             "ply_sha256": file_sha256(output/"splat.ply"), "baseline_unchanged": True}

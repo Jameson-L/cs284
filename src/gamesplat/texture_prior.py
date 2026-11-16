@@ -223,6 +223,7 @@ def model_error_confidence(receiver_error, donor_error, donor_support, support):
         powers.append(power)
     receiving, source = powers
     confidence = np.clip((receiving-source)/np.maximum(receiving+source, 1e-8), 0, 1)
+    confidence[confidence < 1e-7] = 0
     y, x = np.meshgrid(np.fft.fftfreq(n)*n, np.fft.fftfreq(n)*n, indexing="ij")
     confidence[np.hypot(x, y) < 2] = 0  # Keep overall illumination receiver-specific.
     return (confidence*donor_support).astype(np.float32)

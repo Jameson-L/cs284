@@ -8,9 +8,9 @@ import numpy as np
 import torch
 
 from gamesplat.config import TEXTURE_METHODS, TextureConfig
+from gamesplat.gaussian_ply import export_gaussian_ply
 from gamesplat.io import write_json
 from gamesplat.ns.donor_layout import patch_frame, transfer_layout
-from gamesplat.ns.material_refine import export_ply
 from gamesplat.ns.texture_prior import PriorScene, artifact_scene, crop_camera
 from gamesplat.shared_template import SH_C0, InstancedGaussianParameters, rotation_quaternion
 from gamesplat.texture import NoTextureCandidates
@@ -406,7 +406,7 @@ def run_shared_template(output, audit=None, ownership=None,
                              for i, image in zip((0, len(batches)-1), before))
         if bake_error > 1e-6:
             raise ValueError("Materialized parameters differ from the shared-template renderer")
-        export_ply(model, output/f"{label}.ply", filter_opacity=False)
+        export_gaussian_ply(model, output/f"{label}.ply", filter_opacity=False)
         np.savez_compressed(output/f"{label}-parameters.npz", **{k: v.cpu().numpy() for k, v in baked.items()})
         results[label] = {"initial_training": initial, "final_training": final, "trace": trace,
                           "bake_max_rgb_error": bake_error, "exported_gaussians": len(baked["means"]),
@@ -432,96 +432,4 @@ def run_shared_template(output, audit=None, ownership=None,
         "protocol": "Joint shared versus independent templates have identical initialization/count/schedule. "
                     "Receiver-only and donor-basis/self-color controls change only initialization at matched count/schedule. "
                     "Original training photographs only; no donor target loss; standard PLY bake; final test untouched."})
-    if native:
-        from gamesplat.ns.native_prior_eval import evaluate_native
-
-        return evaluate_native(output/"native", experiment=output.name, use_ply=True)
     return {"output": str(output), "results": results}
-
-
-def evaluate_frozen_templates(output, experiments, primary_method="shared_material",
-                              primary_control="receiver_only_template"):
-    """Evaluate predeclared exports once on the separate final test split."""
-    import hashlib
-
-    from gamesplat.gaussian_ply import read_gaussian_ply
-    from gamesplat.ns.native_prior_eval import evaluate_native
-    from gamesplat.pipeline import safe_name
-
-    output = Path(output)
-    if output.exists():
-        raise FileExistsError(output)
-    if not 1 <= len(experiments) <= 6 or len(set(experiments)) != len(experiments):
-        raise ValueError("Final evaluation requires a short fixed list of distinct experiments")
-    output.mkdir(parents=True)
-    frozen, reference_report, reference_charts, by_seed = [], None, None, {}
-    allowed = {"independent_template", "shared_template", "shared_material", "shared_color",
-               "receiver_only_template", "donor_basis_self_color", "phase_shifted_basis_self_color"}
-    if primary_method not in allowed or primary_control not in allowed or primary_method == primary_control:
-        raise ValueError("Declare distinct, known primary method and control before test access")
-    for experiment in experiments:
-        safe_name(experiment)
-        root = Path("/data/texture_prior")/experiment
-        report = json.loads((root/"prior_report.json").read_text())
-        charts = np.load(root/"receiving_charts.npz")["world"]
-        if reference_report is None:
-            reference_report, reference_charts = report, charts
-        else:
-            if artifact_scene(report) != artifact_scene(reference_report):
-                raise ValueError("Frozen experiments belong to different scenes or checkpoints")
-            for key in ("audit", "iterations", "warmup", "local_depth_tolerance", "decay"):
-                if report[key] != reference_report[key]:
-                    raise ValueError("Reproducibility experiments have different method settings")
-            for key in ("pair", "source_indices", "receiver_indices", "exported_gaussians"):
-                if report["group"][key] != reference_report["group"][key]:
-                    raise ValueError("Reproducibility experiments have different instance allocations")
-            if not np.array_equal(charts, reference_charts):
-                raise ValueError("Final evaluation must use identical predeclared receiving charts")
-        models = {}
-        if not report["results"] or not set(report["results"]).issubset(allowed):
-            raise ValueError("Unknown frozen reconstruction arm")
-        seed = report.get("seed", 46)
-        seed_models = by_seed.setdefault(seed, {})
-        for label in report["results"]:
-            if label in seed_models:
-                raise ValueError("Do not select among repeated fits with the same seed and method on test")
-            ply = read_gaussian_ply(root/f"{label}.ply")
-            saved = np.load(root/f"{label}-parameters.npz")
-            if any(not np.array_equal(ply[k], saved[k]) for k in ply):
-                raise ValueError("Exported PLY differs from the model selected using validation")
-            hashes = {}
-            for extension in ("ply", "parameters.npz"):
-                path = root/(f"{label}.ply" if extension == "ply" else f"{label}-parameters.npz")
-                digest = hashlib.sha256()
-                with path.open("rb") as stream:
-                    for chunk in iter(lambda: stream.read(1024*1024), b""):
-                        digest.update(chunk)
-                hashes[extension] = digest.hexdigest()
-            models[label] = {"hashes": hashes, "gaussians": len(ply["means"]), "ply_equals_evaluated_parameters": True}
-            seed_models[label] = experiment
-        frozen.append({"experiment": experiment, "seed": seed, "models": models})
-    if len(by_seed) < 2:
-        raise ValueError("Final evaluation requires at least two predeclared training orders")
-    required = {primary_method, primary_control, "independent_template"}
-    if any(not required.issubset(models) for models in by_seed.values()):
-        raise ValueError("Every seed requires the primary method, capacity control and independent-copy control")
-    # This manifest precedes access to any final-test RGB. No optimizer runs.
-    write_json(output/"frozen_models.json", {"experiments": frozen, "by_seed": by_seed,
-        "primary_method": primary_method, "primary_control": primary_control,
-        "secondary_control": "independent_template",
-        "protocol": "All fixed seeds and arms reported regardless of outcome; exact standard PLYs; no test-based model selection. "
-                    "Primary comparison tests donor reuse beyond count; secondary tests continued sharing beyond donor initialization."})
-    results = {}
-    for experiment in experiments:
-        results[experiment] = evaluate_native(output/experiment, experiment=experiment,
-                                              evaluation_split="test", use_ply=True)
-    write_json(output/"final_test_summary.json", results)
-    comparisons = {}
-    for seed, methods in by_seed.items():
-        values = {label: results[experiment]["summary"][label] for label, experiment in methods.items()}
-        baseline = results[next(iter(methods.values()))]["summary"]["baseline"]
-        comparisons[seed] = {"baseline": baseline, "methods": values,
-            "donor_reuse_gain_db": values[primary_method]["roi_psnr"]-values[primary_control]["roi_psnr"],
-            "continued_sharing_gain_db": values[primary_method]["roi_psnr"]-values["independent_template"]["roi_psnr"]}
-    write_json(output/"final_test_comparisons.json", comparisons)
-    return results

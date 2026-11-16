@@ -9,7 +9,7 @@ import torch
 
 from gamesplat.io import write_json
 from gamesplat.ns.texture_prior import PriorScene, artifact_scene
-from gamesplat.texture_geometry import patch_frame
+from gamesplat.ns.donor_layout import patch_frame
 from gamesplat.texture_prior import build_prior_candidates, local_jacobian, pixel_visible
 
 
@@ -144,59 +144,3 @@ def audit_primitive_ownership(output, audit=None, *, audit_path=None, data=None,
     write_json(output/"ownership_report.json", {"audit": audit, "scene": scene, "source_run": source_run, "charts": rows,
         "protocol": "Exact white-color rasterizer contribution gradients; training cameras only; no validation/test access."})
     return {"output": str(output), "charts": rows}
-
-
-def diagnose_scene_geometry(output, discovery, scene, source_run, maximum_views=4):
-    """Inspect failed training patches without relaxing transfer acceptance."""
-    from gamesplat.io import save_image
-    from gamesplat.surface_materials import fit_plane, project, remap, unproject
-
-    output = Path(output)
-    if output.exists():
-        raise FileExistsError(output)
-    output.mkdir(parents=True)
-    discovery = json.loads((Path("/data/texture_prior")/discovery/"surface_matches.json").read_text())
-    data = PriorScene(scene, source_run)
-    cloud = data.manager.train_dataparser_outputs.metadata["points3D_xyz"].cpu().numpy()
-    rows = []
-    for record in discovery["discovery"]:
-        if not record.get("plane_failures"):
-            continue
-        index = record["train_index"]
-        image, valid = data.batch(index)
-        k, pose = data.calibration(index)
-        with torch.no_grad():
-            result = data.model.get_outputs(data.camera(index))
-        depth = result["depth"][..., 0].cpu().numpy()
-        valid = valid[..., 0].cpu().numpy()
-        xy, z = project(cloud, k, pose)
-        h, w = depth.shape
-        seen = ((z > 0) & (xy[:, 0] > 1) & (xy[:, 0] < w-2) & (xy[:, 1] > 1) & (xy[:, 1] < h-2))
-        xy, z = xy[seen], z[seen]
-        seen = remap(valid, xy[None])[0] > .999
-        sampled = remap(depth, xy[None])[0]
-        ratio = sampled[seen]/z[seen]
-        row = {"index": index, "depth_quantiles": np.quantile(depth[valid > .999], [0, .1, .5, .9, 1]).tolist(),
-               "sparse_depth_ratio_quantiles": np.quantile(ratio, [.1, .5, .9]).tolist(),
-               "sparse_depth_fraction_within_15pct": float((abs(ratio-1) < .15).mean()), "patches": []}
-        for failure in record["plane_failures"][:3]:
-            x, y, size, _ = failure["pair"]["source_box"]
-            yy, xx = np.mgrid[y:y+size:24j, x:x+size:24j].astype(np.float32)
-            pixels = np.stack([xx, yy], -1)
-            points = unproject(pixels, remap(depth, pixels), k, pose)
-            plane = fit_plane(points, minimum_fraction=.01)
-            row["patches"].append({"source_box": [x, y, size],
-                "best_plane_inlier_fraction": plane["inlier_fraction"] if plane else None})
-        rgb = image.cpu().numpy()
-        save_image(output/f"training-{index:03d}.png", cv2.cvtColor((rgb*255).astype(np.uint8), cv2.COLOR_RGB2BGR))
-        lo, hi = np.quantile(depth[valid > .999], [.02, .98])
-        normalized = np.clip((depth-lo)/max(hi-lo, 1e-8), 0, 1)
-        save_image(output/f"depth-{index:03d}.png", (normalized*255).astype(np.uint8))
-        rows.append(row)
-        print(f"Geometry diagnosis: {row}", flush=True)
-        if len(rows) >= maximum_views:
-            break
-    report = {"scene": scene, "source_run": source_run, "training_views": rows,
-              "protocol": "Training-only depth/planarity diagnostic; no acceptance changes, refinement or held-out scoring."}
-    write_json(output/"geometry_diagnostic.json", report)
-    return report

@@ -1,14 +1,17 @@
 # GameSplat
 
-GameSplat reconstructs a static game scene from gameplay video as a standard Gaussian-splat PLY. It uses screen-space masking for HUD and player-held geometry, COLMAP for poses, and Nerfstudio Splatfacto for training. An optional texture stage searches for repeated scene material and refines it without requiring a custom viewer.
+GameSplat studies texture refinement for repeated planar materials in Gaussian splats.
+It takes an already calibrated COLMAP/Nerfstudio dataset, trains a fixed-pose
+Splatfacto initialization, finds repeated texture regions on reconstructed planes,
+and jointly optimizes a shared Gaussian template.
 
 ```text
-video -> frames + masks -> COLMAP -> Splatfacto -> optional texture refinement -> PLY / renders
+calibrated images + poses -> Splatfacto initialization -> periodic-material discovery -> shared-template refinement
 ```
 
 ## Setup
 
-Use Python 3.11 locally. COLMAP is required for reconstruction; the Modal entry point supplies it in the remote image.
+Use Python 3.11.
 
 ```bash
 python3.11 -m venv .venv
@@ -16,47 +19,79 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
+The input directory must contain Nerfstudio-compatible `transforms.json` with
+calibrated frames and the referenced images. Camera poses are held fixed.
+
 ## Run
 
-Use the default config as a starting point. Scene and run IDs are user-chosen names.
+Train and refine in one workflow:
 
 ```bash
-modal run --detach modal_app.py --action run \
-  --scene my-scene --run-id splatfacto-30k \
-  --video capture.mp4 --config configs/default.yaml
+gamesplat run --dataset data/scene --run-dir runs/scene-texture --config configs/default.yaml
 ```
 
-The local equivalent is:
+For an existing Splatfacto run:
 
 ```bash
-gamesplat run --video capture.mp4 --dataset data/my-scene \
-  --run-dir runs/splatfacto-30k --config configs/default.yaml
+gamesplat texture --run-dir runs/scene-baseline --config configs/default.yaml
 ```
 
-Individual stages are available through `prepare`, `reconstruct`, `train`, `evaluate`, `render`, and `export`. `gamesplat mask-editor` creates a local editor for manual mask corrections.
+`train`, `texture`, `evaluate`, `render`, and `export` are also available as
+individual commands. `evaluate`, `render`, and `export` use the texture result
+by default; add `--baseline` to inspect the fixed-pose initialization.
 
-## Masking and reconstruction
-
-Automatic masking excludes persistent HUD edges, uncertain HUD candidates, and screen-attached foreground patches. Masks are white for valid pixels and black for ignored pixels. Inspect `previews/` and `mask_report.json` before reconstruction.
-
-Set `sfm.max_pose_rotation_deg` to enable broad-to-dense reconstruction. COLMAP first runs on the broad sample, selects a smooth pose interval, then reruns on a denser extraction of that interval. Automatic mask detection runs only on the broad sample; the dense pass reuses that policy unchanged.
-
-Set `train.disagreement_refinement: true` to refine uncertain HUD candidates. The workflow becomes:
-
-```text
-broad COLMAP -> preliminary splat -> refined mask -> COLMAP -> final splat
-```
-
-With both options enabled, it runs broad and dense COLMAP before and after refinement. The refined pass may recover useful features, but should be compared against the conservative mask using pose reports and renders.
-
-The full masking regimes, refinement decision, and diagnostics are described in [docs/ui-masking.md](docs/ui-masking.md). The COLMAP setup and broad-to-dense pose-track selection are described in [docs/coarse-to-fine-colmap.md](docs/coarse-to-fine-colmap.md).
+The refinement stage writes its derived PLY to `RUN/texture/METHOD/splat.ply`,
+with discovery, ownership, fit, and provenance reports alongside it. When the
+evidence does not certify a repeated material, `on_no_match: skip` writes the
+unaltered baseline PLY and records the reason.
 
 ## Texture refinement
 
-Enable `texture.enabled` after a completed reconstruction. The stage discovers repeated material from the reconstruction, applies the selected method, and writes a standard PLY. It is optional: when no reliable matches are found, the original reconstruction remains available.
+Texture discovery rectifies dominant planes from the calibrated sparse point cloud,
+constructs a best-observed atlas from the training views, and accepts only periodic
+patches with independent multiview support. The fit shares Gaussian template
+geometry and base appearance across a donor/receiver pair while retaining bounded
+per-instance appearance and pose adjustments. All fitting uses training views.
 
-The supported methods and settings are described in [docs/texture-refinement.md](docs/texture-refinement.md).
+### Inputs and outputs
 
-## Outputs
+The source run records the calibrated dataset and Splatfacto checkpoint. The source
+checkpoint is read-only. Each refinement produces:
 
-Each run stores its training manifest, logs, exported `splat.ply`, evaluation renders, and flythrough under its run directory. The PLY can be opened in a normal Gaussian-splat viewer.
+- `baseline.ply`: an exact export of the source Gaussian parameters.
+- `periodic/discovery`: rectified atlases and certified material matches.
+- `periodic/observations` and `periodic/ownership`: training-view evidence used to
+  select the shared group.
+- `periodic/fit`: method PLYs, optimization traces, and trainable parameters.
+- `splat.ply`: the selected texture result.
+- `inference`: a Nerfstudio checkpoint containing the selected standard parameters.
+
+### Shared-template fitting
+
+The fitter identifies one donor/receiver material pair with independent visible
+evidence. It preserves all non-selected background Gaussians. Selected regions are
+represented by a common template and rigid instance transforms. The fit optimizes
+template geometry, spherical-harmonic appearance, bounded transform updates, and
+bounded per-instance lighting terms. `shared_material` shares DC color while each
+instance retains higher-order directional appearance.
+
+Methods are configured through `texture.method`:
+
+| Method | Shared parameters |
+| --- | --- |
+| `independent_template` | No cross-instance sharing. |
+| `shared_template` | Geometry and all spherical-harmonic coefficients. |
+| `shared_material` | Geometry and DC color; directional appearance remains instance-specific. |
+| `shared_color` | DC color only. |
+| `donor_basis_self_color` | Donor geometry basis with receiver-specific appearance. |
+
+`texture.compare_methods` writes matched additional method outputs from the same
+evidence, group, initialization, and optimization schedule.
+
+### Evidence policy
+
+The stage accepts planar repetitions only when atlas retrieval, independent
+training-view checks, chart visibility, resolution advantage, and primitive
+ownership all pass. It does not inspect held-out images while discovering or fitting
+the template. With `texture.on_no_match: skip`, the output PLY is the exact baseline;
+with `error`, refinement stops without producing an active result.
