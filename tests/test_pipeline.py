@@ -4,6 +4,7 @@ from copy import deepcopy
 import pytest
 
 from gamesplat.config import Config, config_from_dict
+from gamesplat.colmap_dataset import prepare_colmap_dataset
 from gamesplat.pipeline import execute_workflow, run_workflow, safe_name, training_command
 
 
@@ -71,6 +72,40 @@ def test_local_workflow_orders_baseline_and_texture_fit(tmp_path, monkeypatch):
     assert manifest["completed_stages"] == calls
 
 
+def test_workflow_retries_texture_without_retraining_completed_baseline(tmp_path, monkeypatch):
+    dataset, run_dir = calibrated_dataset(tmp_path), tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "run.json").write_text(json.dumps({"status": "complete"}))
+    (run_dir / "texture" / "shared_material").mkdir(parents=True)
+    outputs = []
+
+    monkeypatch.setattr("gamesplat.pipeline.train", lambda *args: pytest.fail("baseline must not rerun"))
+    monkeypatch.setattr("gamesplat.pipeline.run_texture", lambda *args: outputs.append(args[2]))
+    result = run_workflow(dataset, run_dir, Config())
+
+    assert result["status"] == "complete"
+    assert outputs == [run_dir / "texture" / "shared_material-1"]
+
+
 def test_workflow_requires_calibrated_input(tmp_path):
     with pytest.raises(ValueError, match="transforms.json"):
         run_workflow(tmp_path / "missing", tmp_path / "run", Config())
+
+
+def test_native_colmap_text_input_writes_fixed_pose_metadata(tmp_path):
+    dataset = tmp_path / "colmap"
+    (dataset / "images").mkdir(parents=True)
+    model = dataset / "sparse" / "0"
+    model.mkdir(parents=True)
+    for index in range(3):
+        (dataset / "images" / f"{index:03d}.png").touch()
+    (model / "cameras.txt").write_text("1 PINHOLE 8 8 4 4 4 4\n")
+    (model / "images.txt").write_text(
+        "1 1 0 0 0 0 0 0 1 000.png\n\n2 1 0 0 0 1 0 0 1 001.png\n\n3 1 0 0 0 0 1 0 1 002.png\n\n"
+    )
+    (model / "points3D.txt").write_text(
+        "1 0 0 0 255 0 0 0\n2 1 0 0 0 255 0 0\n3 0 1 0 0 0 255 0\n4 0 0 1 255 255 255 0\n"
+    )
+    transforms = json.loads(prepare_colmap_dataset(dataset).read_text())
+    assert len(transforms["frames"]) == 3
+    assert (dataset / "points3D.ply").is_file()

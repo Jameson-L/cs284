@@ -19,8 +19,10 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-The input directory must contain Nerfstudio-compatible `transforms.json` with
-calibrated frames and the referenced images. Camera poses are held fixed.
+The input directory may be a Nerfstudio-compatible `transforms.json` export or a
+native COLMAP layout with `images/` and `sparse/0/` calibration files. Camera poses
+are held fixed. Native COLMAP text models are converted into the training metadata
+and sparse initialization files without rerunning reconstruction.
 
 ## Run
 

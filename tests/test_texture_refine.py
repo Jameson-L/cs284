@@ -51,7 +51,7 @@ def test_inference_bundle_replaces_only_gaussians_and_preserves_source(tmp_path)
 def test_real_backend_no_match_policy_preserves_baseline_and_never_fits(tmp_path, monkeypatch, policy):
     original = {"means": torch.zeros(2, 3)}
     checkpoint = tmp_path/"source.ckpt"; checkpoint.write_bytes(b"source")
-    (tmp_path/"transforms.json").write_text("{}")
+    (tmp_path/"transforms.json").write_text(json.dumps({"frames": [{"file_path": "images/000.png"}]}))
     model = SimpleNamespace(gauss_params=torch.nn.ParameterDict({
         k: torch.nn.Parameter(v.clone(), requires_grad=False) for k, v in original.items()}))
     data = SimpleNamespace(model=model, checkpoint_path=checkpoint, step=17,

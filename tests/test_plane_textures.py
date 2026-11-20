@@ -4,6 +4,7 @@ import cv2
 import numpy as np
 
 from gamesplat.plane_textures import dominant_planes, repeated_atlas_patches
+from gamesplat.ns.plane_prior import rgb_image
 from gamesplat.texture_prior import sample_at
 
 
@@ -12,6 +13,12 @@ def test_plane_sampling_handles_more_than_opencv_short_limit_points():
     image = (x+3*y).astype(np.float32)
     xy = np.stack([x, y], -1).astype(np.float32)
     np.testing.assert_array_equal(sample_at(image, xy), image)
+
+
+def test_plane_atlas_uses_rgb_channels_from_rgba_input():
+    image = np.zeros((3, 4, 4), np.float32)
+    image[..., 3] = .5
+    assert rgb_image(image).shape == (3, 4, 3)
 
 
 def test_dominant_planes_recover_two_surfaces_with_outliers():

@@ -13,6 +13,7 @@ from gamesplat.gaussian_ply import export_gaussian_ply, read_gaussian_ply
 from gamesplat.io import write_json
 from gamesplat.ns.shared_template import run_shared_template
 from gamesplat.ns.texture_prior import PriorScene, audit_observations
+from gamesplat.pipeline import dataset_sha256
 from gamesplat.texture import NoTextureCandidates, file_sha256
 from gamesplat.texture_prior import build_prior_candidates
 
@@ -100,7 +101,7 @@ def refine_texture(run_dir, output, cfg):
     provenance = {"dataset": str(data.dataset_path.resolve()), "source_config": str(data.config_path),
                   "source_checkpoint": str(data.checkpoint_path), "source_checkpoint_sha256": checkpoint_hash,
                   "source_step": data.step, "baseline_ply": str(baseline),
-                  "transforms_sha256": file_sha256(data.dataset_path/"transforms.json"),
+                  "dataset_sha256": dataset_sha256(data.dataset_path),
                   "scope": "one strongest eligible repeated-patch pair; training images only",
                   "test_views_evaluated": False}
     data.model.gauss_params = torch.nn.ParameterDict(

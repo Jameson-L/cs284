@@ -12,6 +12,14 @@ from gamesplat.plane_textures import dominant_planes, planar_grid, repeated_atla
 from gamesplat.texture_prior import correlation, detail_correlation, pixel_visible, sample_at
 
 
+def rgb_image(image):
+    """Return the RGB channels used for photometric texture evidence."""
+    image = np.asarray(image)
+    if image.ndim != 3 or image.shape[-1] < 3:
+        raise ValueError("Texture evidence requires an image with at least three channels")
+    return image[..., :3]
+
+
 def world_grid(corners, size):
     corners = np.asarray(corners, np.float32)
     u = np.linspace(0, 1, size, dtype=np.float32)
@@ -52,7 +60,7 @@ def discover_planar_repeats(output, frames=24, maximum_planes=8, maximum_records
         k, pose = data.calibration(index)
         with torch.no_grad():
             result = data.model.get_outputs(data.camera(index))
-        view = {"image": image.cpu().numpy(), "valid": valid[..., 0].cpu().numpy(),
+        view = {"image": rgb_image(image.cpu().numpy()), "valid": valid[..., 0].cpu().numpy(),
                 "depth": result["depth"][..., 0].cpu().numpy(),
                 "alpha": result["accumulation"][..., 0].cpu().numpy(), "k": k, "pose": pose}
         views[index] = view

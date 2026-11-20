@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from .colmap_dataset import prepare_colmap_dataset
 from .config import Config
 from .io import run, write_json
 from .texture import active_texture, run_texture
@@ -48,15 +49,33 @@ def execute_workflow(stages: list[tuple[str, Callable]], save: Callable,
 def _require_colmap_dataset(dataset: Path) -> Path:
     dataset = Path(dataset).resolve()
     transforms = dataset / "transforms.json"
-    if not transforms.is_file():
-        raise ValueError("Dataset must be an exported COLMAP/Nerfstudio dataset with transforms.json")
-    try:
-        frames = json.loads(transforms.read_text()).get("frames", [])
-    except json.JSONDecodeError as error:
-        raise ValueError("Dataset transforms.json is invalid JSON") from error
-    if not frames:
-        raise ValueError("Dataset transforms.json contains no calibrated frames")
+    if transforms.is_file():
+        try:
+            frames = json.loads(transforms.read_text()).get("frames", [])
+        except json.JSONDecodeError as error:
+            raise ValueError("Dataset transforms.json is invalid JSON") from error
+        if not frames:
+            raise ValueError("Dataset transforms.json contains no calibrated frames")
+        return dataset
+    sparse = dataset / "sparse" / "0"
+    if not ((dataset / "images").is_dir() and (sparse / "cameras.txt").is_file()
+            and (sparse / "images.txt").is_file()):
+        raise ValueError("Dataset must contain transforms.json or native COLMAP text files in images/ and sparse/0")
     return dataset
+
+
+def dataset_sha256(dataset: Path) -> str:
+    """Hash the calibration files that define the fixed training cameras."""
+    dataset = _require_colmap_dataset(dataset)
+    paths = [dataset / "transforms.json"] if (dataset / "transforms.json").is_file() else sorted(
+        path for path in (dataset / "sparse" / "0").iterdir()
+        if path.name.startswith(("cameras.", "images.", "points3D."))
+    )
+    digest = hashlib.sha256()
+    for path in paths:
+        digest.update(path.name.encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
 
 
 def run_workflow(dataset: Path, run_dir: Path, cfg: Config) -> dict:
@@ -66,10 +85,33 @@ def run_workflow(dataset: Path, run_dir: Path, cfg: Config) -> dict:
     if dataset == run_dir or dataset in run_dir.parents or run_dir in dataset.parents:
         raise ValueError("Dataset and run directory must be separate, non-nested paths")
     manifest_path = run_dir.with_name(run_dir.name + "-workflow.json")
-    if run_dir.exists() or manifest_path.exists():
-        raise FileExistsError("Workflow output already exists; use a new run directory")
+    completed = []
+    if run_dir.exists():
+        run_manifest = run_dir / "run.json"
+        if not run_manifest.is_file() or json.loads(run_manifest.read_text()).get("status") != "complete":
+            raise FileExistsError("Workflow output already exists; use a new run directory")
+        if active_texture(run_dir) is not None:
+            raise FileExistsError("Texture refinement has already completed for this run")
+        completed = ["train"]
+    if manifest_path.exists():
+        previous = json.loads(manifest_path.read_text())
+        if previous.get("status") == "complete":
+            raise FileExistsError("Workflow output already exists; use a new run directory")
+        completed = previous.get("completed_stages", completed)
+
+    def texture_stage():
+        output = run_dir / "texture" / cfg.texture.method
+        if output.exists():
+            suffix = 1
+            while output.with_name(f"{output.name}-{suffix}").exists():
+                suffix += 1
+            output = output.with_name(f"{output.name}-{suffix}")
+        return run_texture(run_dir, cfg, output)
+
     stages = [("train", lambda: train(dataset, run_dir, cfg)), ("texture", lambda: run_texture(run_dir, cfg))]
-    result = execute_workflow(stages, lambda state: write_json(manifest_path, state))
+    if completed:
+        stages[-1] = ("texture", texture_stage)
+    result = execute_workflow(stages, lambda state: write_json(manifest_path, state), completed)
     return {**result, "manifest": str(manifest_path), "run_dir": str(run_dir)}
 
 
@@ -92,10 +134,10 @@ def training_command(dataset: Path, run_dir: Path, cfg: Config) -> list[str]:
 def train(dataset: Path, run_dir: Path, cfg: Config) -> dict:
     cfg.validate()
     dataset, run_dir = _require_colmap_dataset(dataset), Path(run_dir).resolve()
+    prepare_colmap_dataset(dataset)
     if run_dir.exists():
         raise FileExistsError("Run already exists; use a new run directory")
     run_dir.mkdir(parents=True)
-    transforms = dataset / "transforms.json"
     command = training_command(dataset, run_dir, cfg)
     versions = {}
     for name in ("gamesplat", "nerfstudio", "gsplat", "torch", "numpy"):
@@ -104,7 +146,7 @@ def train(dataset: Path, run_dir: Path, cfg: Config) -> dict:
         except importlib.metadata.PackageNotFoundError:
             versions[name] = "not installed"
     manifest = {"configuration": cfg.to_dict(), "command": command, "versions": versions,
-                "transforms_sha256": hashlib.sha256(transforms.read_bytes()).hexdigest(),
+                "dataset_sha256": dataset_sha256(dataset),
                 "dataset": str(dataset), "status": "running"}
     write_json(run_dir / "run.json", manifest)
     start = time.perf_counter()
