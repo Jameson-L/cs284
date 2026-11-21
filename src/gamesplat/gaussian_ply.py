@@ -1,41 +1,30 @@
 """Read the standard binary float Gaussian PLYs exported by this pipeline."""
 
 from pathlib import Path
-from collections import OrderedDict
 
 import numpy as np
 
 
-def export_gaussian_ply(model, path, filter_opacity=True):
-    """Write Nerfstudio Gaussian parameters as a standard Gaussian-splat PLY."""
-    import torch
-
-    from nerfstudio.scripts.exporter import ExportGaussianSplat
-
-    arrays = OrderedDict()
-    with torch.no_grad():
-        positions = model.means.cpu().numpy()
-        count = len(positions)
-        for index, name in enumerate(("x", "y", "z")):
-            arrays[name] = positions[:, index]
-        for name in ("nx", "ny", "nz"):
-            arrays[name] = np.zeros(count, np.float32)
-        dc = model.shs_0.cpu().numpy()
-        for index in range(3):
-            arrays[f"f_dc_{index}"] = dc[:, index]
-        rest = model.shs_rest.transpose(1, 2).contiguous().cpu().numpy().reshape(count, -1)
-        for index in range(rest.shape[1]):
-            arrays[f"f_rest_{index}"] = rest[:, index]
-        arrays["opacity"] = model.opacities.detach().cpu().numpy().reshape(count)
-        for prefix, data in (("scale", model.scales), ("rot", model.quats)):
-            values = data.detach().cpu().numpy()
-            for index in range(values.shape[1]):
-                arrays[f"{prefix}_{index}"] = values[:, index]
-        keep = arrays["opacity"] > -5.5373 if filter_opacity else np.ones(count, bool)
-        for values in arrays.values():
-            keep &= np.isfinite(values)
-        ExportGaussianSplat.write_ply(str(path), int(keep.sum()),
-                                      OrderedDict((key, value[keep]) for key, value in arrays.items()))
+def write_gaussian_ply(path, values):
+    """Write Gaussian arrays in the standard binary vertex format."""
+    positions = values["means"]
+    count = len(positions)
+    dc = values["features_dc"]
+    rest = values["features_rest"].transpose(0, 2, 1).reshape(count, -1)
+    opacity = values["opacities"].reshape(count)
+    names = ["x", "y", "z", "nx", "ny", "nz"]
+    names += [f"f_dc_{i}" for i in range(3)]
+    names += [f"f_rest_{i}" for i in range(rest.shape[1])]
+    names += ["opacity", "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"]
+    fields = np.column_stack((positions, np.zeros_like(positions), dc, rest,
+                              opacity, values["scales"], values["quats"])).astype("<f4")
+    if not np.isfinite(fields).all():
+        raise ValueError("Nonfinite Gaussian PLY parameter")
+    header = ["ply", "format binary_little_endian 1.0", f"element vertex {len(fields)}",
+              *(f"property float {name}" for name in names), "end_header"]
+    with Path(path).open("wb") as stream:
+        stream.write(("\n".join(header) + "\n").encode("ascii"))
+        fields.tofile(stream)
 
 
 def read_gaussian_ply(path):

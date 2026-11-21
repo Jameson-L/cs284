@@ -6,7 +6,8 @@ from pathlib import Path
 import modal
 
 from gamesplat.config import config_from_dict, load_config
-from gamesplat.pipeline import execute_workflow, safe_name
+from gamesplat.pipeline import _require_colmap_dataset, run_workflow, safe_name
+from gamesplat.texture import run_texture
 
 ROOT = Path(__file__).resolve().parent
 MOUNT = Path("/data")
@@ -29,12 +30,9 @@ gpu_image = (
 
 @app.function(image=gpu_image, volumes={str(MOUNT): volume}, gpu="L4", cpu=8, memory=32768,
               timeout=14400, max_containers=1)
-def gpu_stage(action: str, scene: str, run_id: str, config: dict, camera_file: str = "", baseline: bool = False):
+def workflow(action: str, scene: str, run_id: str, config: dict, texture_output: str = ""):
     import os
     import torch
-
-    from gamesplat.pipeline import produce_artifact, train
-    from gamesplat.texture import run_texture
 
     volume.reload()
     major, minor = torch.cuda.get_device_capability()
@@ -44,75 +42,38 @@ def gpu_stage(action: str, scene: str, run_id: str, config: dict, camera_file: s
     dataset = MOUNT / "scenes" / safe_name(scene)
     run_dir = MOUNT / "runs" / safe_name(scene) / safe_name(run_id)
     try:
-        if action == "train":
-            return train(dataset, run_dir, cfg)
         if action == "texture":
-            return run_texture(run_dir, cfg)
-        return produce_artifact(action, run_dir, Path(camera_file) if camera_file else None, baseline=baseline)
+            output = run_dir / "texture" / safe_name(texture_output) if texture_output else None
+            return run_texture(run_dir, cfg.texture, output)
+        return run_workflow(dataset, run_dir, cfg)
     finally:
         volume.commit()
 
 
-@app.function(image=gpu_image, volumes={str(MOUNT): volume}, cpu=1, memory=1024,
-              timeout=43200, max_containers=1)
-def full_workflow(scene: str, run_id: str, config: dict):
-    safe_name(scene)
-    safe_name(run_id)
-    config_from_dict(config)
-    volume.reload()
-    manifest_path = MOUNT / "workflows" / scene / f"{run_id}.json"
-    run_dir = MOUNT / "runs" / scene / run_id
-    completed = []
-    if manifest_path.exists():
-        previous = json.loads(manifest_path.read_text())
-        if previous.get("status") != "running":
-            raise FileExistsError(f"Workflow output already exists: {manifest_path}")
-        completed = previous.get("completed_stages", [])
-    elif run_dir.exists():
-        raise FileExistsError(f"Run already exists: {run_dir}")
-
-    def save(state):
-        volume.reload()
-        manifest_path.parent.mkdir(parents=True, exist_ok=True)
-        manifest_path.write_text(json.dumps({**state, "scene": scene, "run_id": run_id}, indent=2) + "\n")
-        volume.commit()
-
-    result = execute_workflow([
-        ("train", lambda: gpu_stage.remote("train", scene, run_id, config)),
-        ("texture", lambda: gpu_stage.remote("texture", scene, run_id, config)),
-    ], save, completed)
-    return {**result, "scene": scene, "run_id": run_id, "manifest": str(manifest_path)}
-
-
 @app.local_entrypoint()
-def main(action: str, scene: str = "scene", run_id: str = "texture", config: str = "configs/default.yaml",
-         dataset: str = "", camera_path: str = "", baseline: bool = False):
-    """Actions: upload, run, train, texture, evaluate, render, export."""
+def main(action: str = "run", scene: str = "scene", run_id: str = "first", config: str = "",
+         dataset: str = "", texture_output: str = "", gpu: str = ""):
+    """Actions: upload, run, texture."""
     safe_name(scene)
     safe_name(run_id)
-    cfg = load_config(Path(config))
-    if baseline and action not in {"evaluate", "render", "export"}:
-        raise ValueError("--baseline is only valid for evaluate, render, or export")
     if action == "upload":
-        local = Path(dataset)
-        if not (local / "transforms.json").is_file():
-            raise ValueError("--dataset must contain a calibrated transforms.json")
+        if not dataset:
+            raise ValueError("--dataset is required for upload")
+        local = _require_colmap_dataset(Path(dataset))
         with volume.batch_upload(force=False) as batch:
             batch.put_directory(local, f"/scenes/{scene}")
         result = {"uploaded": f"/scenes/{scene}"}
-    elif action == "run":
-        result = {"function_call_id": full_workflow.spawn(scene, run_id, cfg.to_dict()).object_id,
-                  "scene": scene, "run_id": run_id, "status": "submitted"}
-    elif action in {"train", "texture", "evaluate", "render", "export"}:
-        remote_camera = ""
-        if camera_path:
-            if action != "render":
-                raise ValueError("--camera-path is only valid for render")
-            remote_camera = f"/uploads/{safe_name(run_id)}-camera.json"
-            with volume.batch_upload() as batch:
-                batch.put_file(Path(camera_path), remote_camera)
-        call = gpu_stage.spawn(action, scene, run_id, cfg.to_dict(), str(MOUNT) + remote_camera, baseline)
+    elif action in {"run", "texture"}:
+        cfg = load_config(Path(config) if config else None)
+        if action == "texture" and (cfg.texture is None or not cfg.texture.methods):
+            raise ValueError("Select at least one method in texture.methods")
+        if texture_output:
+            if action != "texture":
+                raise ValueError("--texture-output is only valid for texture")
+            safe_name(texture_output)
+        function = workflow.with_options(gpu=gpu) if gpu else workflow
+        call = function.spawn(action, scene, run_id, cfg.to_dict(), texture_output)
         result = {"function_call_id": call.object_id, "scene": scene, "run_id": run_id, "status": "submitted"}
     else:
-        raise ValueError("Unknown action; use upload/run/train/texture/evaluate/render/export")
+        raise ValueError("Unknown action; use upload/run/texture")
     print(json.dumps(result, indent=2))

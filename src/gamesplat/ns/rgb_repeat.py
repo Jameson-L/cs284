@@ -1,0 +1,133 @@
+"""Run automatic 3D repeat transfer as a texture refinement method."""
+
+import copy
+from pathlib import Path
+
+import cv2
+import numpy as np
+import torch
+import yaml
+
+from gamesplat.gaussian_ply import write_gaussian_ply
+from gamesplat.ns.continuation import continue_splatfacto, gaussian_prefix
+from gamesplat.ns.rgb_repeat_discovery import discover_rgb_repeats
+from gamesplat.ns.rgb_repeat_fit import fit_rgb_repeats
+from gamesplat.ns.texture_scene import TextureScene
+from gamesplat.pipeline import dataset_sha256, latest_checkpoint
+from gamesplat.texture import file_sha256, resolve_manifest_path
+
+
+def refine_rgb_texture(run_dir, manifest, output, cfg):
+    cv2.setNumThreads(1)
+    dataset = resolve_manifest_path(run_dir, manifest["dataset"])
+    source_config = resolve_manifest_path(run_dir, manifest["config_path"])
+    source = latest_checkpoint(source_config)
+    dataset_hash = dataset_sha256(dataset)
+    if "dataset_sha256" in manifest and dataset_hash != manifest["dataset_sha256"]:
+        raise ValueError("The calibrated dataset changed after training")
+    source_hash = file_sha256(source)
+
+    data = TextureScene(run_dir=run_dir)
+    if data.checkpoint_path.resolve() != source:
+        raise ValueError("The reconstruction checkpoint differs from the latest checkpoint")
+    tracks, candidates = discover_rgb_repeats(data, cfg.repeat_maximum_frames)
+    if candidates:
+        names = [path.name for path in data.manager.train_dataset.image_filenames]
+        if names != tracks["training_names"].tolist():
+            raise ValueError("Repeat discovery cameras differ from the training cameras")
+        for index in np.linspace(0, len(names) - 1, 8).astype(int):
+            intrinsics, pose = data.calibration(int(index))
+            expected_intrinsics = tracks["intrinsics"][index][[0, 1, 0, 1], [0, 1, 2, 2]]
+            if not np.allclose(
+                pose, tracks["poses"][index] * [1, -1, -1, 1], atol=2e-5
+            ) or not np.allclose(intrinsics, expected_intrinsics, atol=2e-5):
+                raise ValueError("Repeat discovery and Splatfacto use different camera calibration")
+
+    methods = {}
+    regions = {}
+    report = {
+        "dataset": str(dataset),
+        "dataset_sha256": dataset_hash,
+        "source_step": data.step,
+        "source_checkpoint": str(source),
+        "source_checkpoint_sha256": source_hash,
+        "discovered_repeats": len(candidates),
+        "methods": methods,
+    }
+    additions = None
+    count = len(data.model.gauss_params["means"])
+    for method in cfg.methods:
+        fitted, selection, fit = fit_rgb_repeats(data, tracks, candidates, method, cfg)
+        method_report = methods[method] = {"repeat_fit": fit}
+        if fitted is None:
+            reason = ("No verified 3D repeat supported union fitting" if method == "union"
+                      else "No repeat transfer improved reserved training views")
+            method_report.update(status="skipped", reason=reason)
+            continue
+        method_output = output / method
+        method_output.mkdir()
+        regions[method] = _receiving_regions(tracks, selection)
+        method_report["status"] = "complete"
+        if method == "donor":
+            additions = {key: value[count:].detach().cpu() for key, value in fitted.items()}
+            method_report["added_splats"] = len(fitted["means"]) - count
+        else:
+            ply = method_output / "splat.ply"
+            values = {key: value.cpu().numpy() for key, value in fitted.items()}
+            write_gaussian_ply(ply, values)
+            config, checkpoint = _write_inference_checkpoint(data, values, method_output)
+            method_report.update(ply_path=str(ply), config_path=str(config),
+                                 checkpoint_path=str(checkpoint), ply_sha256=file_sha256(ply),
+                                 gaussian_count_delta=len(fitted["means"]) - count)
+        del fitted, selection
+    del data
+    torch.cuda.empty_cache()
+
+    if any(method["status"] == "complete" for method in methods.values()):
+        steps = cfg.refinement_iterations
+        report["control"] = continue_splatfacto(dataset, manifest, source, output / "control", steps)
+        if additions is not None:
+            methods["donor"].update(
+                continue_splatfacto(dataset, manifest, source, output / "donor", steps, additions=additions)
+            )
+    if file_sha256(source) != source_hash:
+        raise RuntimeError("The source checkpoint changed during repeat refinement")
+    return report, regions
+
+
+def _receiving_regions(tracks, selection):
+    worlds = [item["world"] for item in selection]
+    cameras = [
+        tracks["poses"][[batch["index"] for batch in (*item["train"], *item["reserved"])]]
+        * [1, -1, -1, 1]
+        for item in selection
+    ]
+    scene_span = np.linalg.norm(np.ptp(tracks["poses"][:, :, 3], axis=0))
+    return worlds, cameras, scene_span
+
+
+def _write_inference_checkpoint(data, values, output):
+    """Save a derived inference model in the pinned Nerfstudio directory layout."""
+    config = copy.deepcopy(data.config)
+    config.output_dir = (output/"inference").resolve()
+    config.experiment_name, config.timestamp = "gamesplat", "run"
+    config.relative_model_dir = Path("nerfstudio_models")
+    config.load_step = data.step
+    config.pipeline.datamanager.data = data.dataset_path.resolve()
+    config.pipeline.datamanager.dataparser.data = data.dataset_path.resolve()
+    config.data = data.dataset_path.resolve()
+    directory = config.get_checkpoint_dir()
+    directory.mkdir(parents=True)
+    checkpoint = torch.load(data.checkpoint_path, map_location="cpu", weights_only=False)
+    state = checkpoint["pipeline"].copy()
+    prefix = gaussian_prefix(state)
+    for key, value in values.items():
+        if prefix+key not in state:
+            raise ValueError(f"Source checkpoint lacks Gaussian parameter {key}")
+        state[prefix+key] = torch.as_tensor(value).cpu()
+    path = directory/f"step-{data.step:09d}.ckpt"
+    # Export weights only for the standard renderer and evaluator.
+    torch.save({"step": data.step, "pipeline": state, "optimizers": {}, "scalers": {}}, path)
+    config_path = directory.parent/"config.yml"
+    config_path.write_text(yaml.dump(config))
+    return config_path, path

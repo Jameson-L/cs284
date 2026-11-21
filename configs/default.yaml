@@ -1,49 +1,8 @@
 train:
   iterations: 30000
   seed: 42
-  keep_checkpoints: false
 
 texture:
-  method: shared_material
-  compare_methods: [independent_template]
-  maximum_matches: 32
-  atlas_frames: 32
-  maximum_planes: 8
-  atlas_size: 896
-  period_phase_steps: 4
-  period_tolerance: 0.03
-  chart_size: 96
-  ownership_views: 4
-  minimum_ownership: 0.95
-  minimum_seen_views: 2
-  minimum_primitives: 32
-  maximum_template_gaussians: 4096
-  local_depth_tolerance: 0.1
-  maximum_gaussian_size: 0.3
-  minimum_opacity: 0.03
-  maximum_instance_rotation: 15.0
-  on_no_match: skip
-  iterations: 2000
-  warmup: 200
-  seed: 46
-  decay: true
-  final_lr_factor: 0.1
-  unfreeze_ramp: 50
-  color_lr: 0.002
-  harmonic_lr: 0.0002
-  geometry_lr: 0.003
-  opacity_lr: 0.003
-  pose_lr: 0.01
-  lighting_lr: 0.005
-  pose_translation_limit: 0.1
-  pose_rotation_limit: 5.0
-  tangent_offset_limit: 0.5
-  normal_offset_limit: 0.1
-  scale_limit: 1.5
-  rotation_limit: 15.0
-  opacity_limit: 4.0
-  light_gain_limit: 0.3
-  light_bias_limit: 0.1
-  geometry_regularization: 0.0001
-  color_regularization: 1.0e-05
-  lighting_regularization: 0.0001
+  methods: [donor]
+  repeat_maximum_frames: 700
+  refinement_iterations: 2000

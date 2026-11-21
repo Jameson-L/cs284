@@ -10,3 +10,5 @@ downloads/
 *.mp4
 *.mov
 .DS_Store
+/configs/*
+!/configs/default.yaml
