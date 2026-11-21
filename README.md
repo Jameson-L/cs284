@@ -55,14 +55,23 @@ texture:
   methods: [donor, union]
   repeat_maximum_frames: 700
   refinement_iterations: 2000
+  freeze: true
 ```
 
-Both methods use automatically verified 3D repeat matches. `donor` adds
-low-opacity donor splats and continues full-scene Splatfacto training.
-`union` pools donor and receiver splats into a shared template and optimizes
-copies in the two local regions. Each completed method is compared with one
-shared `control` that continues ordinary Splatfacto training from the same
-baseline for the configured refinement budget.
+Both methods use automatically verified 3D repeat matches and start from
+the original baseline. By default, each method and its control freeze all
+splats outside the edited regions.
+
+- `donor` adds low-opacity donor splats and refines those seeds and the
+  original receiver splats with Splatfacto. Its control refines the same original
+  receiver splats on the same schedule without adding seeds.
+- `union` pools splats from the donor and receiver into a shared template
+  and fits both copies jointly. Its control refines the two original patches
+  independently using the same crops, loss, and schedule.
+
+Set `texture.freeze: false` to let the surrounding splats update in both the
+method and its control. `donor` uses full-scene Splatfacto continuation,
+and `union` updates surrounding splats through its crop losses.
 
 ## Outputs
 
@@ -70,10 +79,10 @@ baseline for the configured refinement budget.
 - Every completed texture method writes `splat.ply` and `flythrough.mp4` in
   its own directory, such as `texture/donor/`. A standalone `texture` command
   puts the comparison in its own directory, such as `texture/donor-union/`.
-- The comparison directory holds the shared `control/splat.ply` and
-  `report.json` with per-method status, skip reasons, and links to the score
-  files. If all methods skip, the report records the skips and the baseline
-  remains available.
+- A single-method comparison writes `control/splat.ply`. When both are
+  configured, the controls write `donor_control/splat.ply` and
+  `union_control/splat.ply` for the methods that complete. `report.json`
+  records each method's control, status, skip reason, and the score files.
 - Scoring writes `validation.json` and, with a separate declared test split,
-  `test.json`. Each file reports full-frame PSNR, PSNR over the shared region
-  covered by all receiving patches, and scores for each method's region.
+  `test.json`. Each file reports full-frame PSNR and PSNR over the edited
+  regions. Union scores also include the donor and receiver patches separately.

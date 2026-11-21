@@ -29,6 +29,7 @@ class TextureConfig:
     repeat_maximum_frames: int = 700
     seed: int = 46
     refinement_iterations: int = 2000
+    freeze: bool = True
 
     def validate(self):
         if not isinstance(self.methods, list) or any(method not in ("donor", "union") for method in self.methods):
@@ -42,6 +43,8 @@ class TextureConfig:
             raise ValueError("Invalid 3D repeat discovery settings")
         if self.refinement_iterations < 1:
             raise ValueError("Texture fitting iterations must be positive")
+        if type(self.freeze) is not bool:
+            raise TypeError("texture.freeze must be a boolean")
         return self
 
 

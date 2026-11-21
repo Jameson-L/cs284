@@ -49,7 +49,7 @@ def seed_checkpoint(state, additions):
         pipeline[key] = torch.cat((existing, added))
 
 
-def continue_splatfacto(dataset, manifest, source, output, steps, additions=None):
+def continue_splatfacto(dataset, manifest, source, output, steps, additions=None, *, editable_rows=None):
     """Return the final checkpoint, config and full, unfiltered Gaussian PLY."""
     source = source.resolve()
     source_hash = file_sha256(source)
@@ -80,6 +80,11 @@ def continue_splatfacto(dataset, manifest, source, output, steps, additions=None
         "--load-scheduler",
         "True",
     ]
+    if editable_rows is not None:
+        editable_path = output / "editable_rows.pt"
+        output.mkdir(parents=True, exist_ok=True)
+        torch.save(editable_rows, editable_path)
+        command.extend(("--editable-gaussians", str(editable_path)))
     run(command, output / "train.log")
 
     (config,) = (output / "outputs").rglob("config.yml")
@@ -91,11 +96,27 @@ def continue_splatfacto(dataset, manifest, source, output, steps, additions=None
     if saved["step"] != final_step or not saved["optimizers"] or not saved["schedulers"]:
         raise ValueError("Continuation failed to save the final optimizer and scheduler state")
     values = gaussian_values(saved["pipeline"])
-    if any(
+    if editable_rows is None and any(
         np.array_equal(values[field], original["pipeline"][prefix + field].numpy())
         for field in ("means", "features_dc")
     ):
         raise ValueError("Continuation did not update the restored Gaussian parameters")
+
+    result = {}
+    if editable_rows is not None:
+        initial = original["pipeline"]
+        final = saved["pipeline"]
+        frozen = torch.ones(len(initial[prefix + "means"]), dtype=torch.bool)
+        frozen[editable_rows] = False
+        for field in values:
+            key = prefix + field
+            if initial[key].shape != final[key].shape or not torch.equal(
+                initial[key][frozen].contiguous().view(torch.uint8),
+                final[key][frozen].contiguous().view(torch.uint8),
+            ):
+                raise ValueError(f"Frozen Gaussian rows changed in {field}")
+        result.update(editable_gaussians=len(editable_rows), frozen_gaussians=int(frozen.sum()))
+        editable_path.unlink()
 
     ply = output / "splat.ply"
     write_gaussian_ply(ply, values)
@@ -106,6 +127,7 @@ def continue_splatfacto(dataset, manifest, source, output, steps, additions=None
         input_path.unlink()
         input_path.parent.rmdir()
     return {
+        **result,
         "source_checkpoint_sha256": source_hash,
         "effective_checkpoint_sha256": effective_source_hash,
         "additional_steps": steps,

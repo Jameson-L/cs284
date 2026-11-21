@@ -1,4 +1,4 @@
-"""Held-out texture validation with a receiving region defined by training landmarks."""
+"""Held-out texture validation with regions defined by training landmarks."""
 
 import json
 from pathlib import Path
@@ -20,7 +20,7 @@ def _masked_mse(prediction, target, mask):
 
 
 def _landmark_roi(worlds, camera_sets, scene_span, intrinsics, pose, shape):
-    """Project training-derived receiving landmarks into the held-out camera."""
+    """Project training landmarks into the held-out camera."""
     height, width = shape
     roi = np.zeros(shape, np.uint8)
     for world, cameras in zip(worlds, camera_sets):
@@ -36,14 +36,13 @@ def _landmark_roi(worlds, camera_sets, scene_span, intrinsics, pose, shape):
     return cv2.dilate(roi, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
 
 
-def score_texture(run_dir, output, methods, control, regions):
-    """Score every completed method and the shared control on held-out views."""
+def score_texture(run_dir, output, arms, regions):
+    """Score the fitted methods and their controls on held-out views."""
     manifest = json.loads((run_dir / "run.json").read_text())
     dataset = resolve_manifest_path(run_dir, manifest["dataset"])
     calibration = json.loads((dataset / "transforms.json").read_text())
     declared = {name: {Path(path).name for path in calibration.get(name + "_filenames", [])}
                 for name in ("train", "val", "test")}
-    arms = {**methods, "control": control}
     scores = {"validation": _score_split(run_dir, output, arms, regions, declared, "val")}
     train, val, test = (declared[name] for name in ("train", "val", "test"))
     if train and val and test and not (test & (train | val)):
@@ -79,8 +78,8 @@ def _score_split(run_dir, output, arms, regions, declared, split):
         for method in regions
     }
     result = {"split": split, "summary": summary, "regions": per_region, "metrics": rows,
-              "filenames": filenames, "protocol": "All arms share the union of receiving regions. "
-              "Each method's receiving region is also scored for every arm."}
+              "filenames": filenames, "protocol": "All arms use the same masks over the edited regions. "
+              "Each method's region is also scored for every arm."}
     path = output / ("validation.json" if split == "val" else "test.json")
     write_json(path, result)
     return {"path": str(path)}

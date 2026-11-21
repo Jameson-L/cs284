@@ -18,7 +18,7 @@ def fit_rgb_repeats(data, tracks, candidates, method, cfg):
     original = {key: value.detach() for key, value in old.items()}
     positions = original["means"].cpu().numpy()
     radii = original["scales"].exp().amax(1).cpu().numpy()
-    alpha = original["opacities"].sigmoid().flatten().cpu().numpy()
+    original_alpha = original["opacities"].sigmoid().flatten().cpu().numpy()
 
     def make_state(values):
         return torch.nn.ParameterDict(
@@ -124,7 +124,7 @@ def fit_rgb_repeats(data, tracks, candidates, method, cfg):
         within = np.flatnonzero(
             (np.linalg.norm(positions - world.mean(0), axis=1) < 1.25 * radius)
             & (radii < 0.28 * radius)
-            & (alpha > 0.015)
+            & (original_alpha > 0.015)
         )
         distances = cKDTree(world).query(positions[within])[0]
         return within[distances < 0.32 * radius]
@@ -233,19 +233,23 @@ def fit_rgb_repeats(data, tracks, candidates, method, cfg):
                 })
                 continue
             print(f"Fitting union for verified 3D repeat {candidate['candidate_index']}", flush=True)
-            fitted, details = fit_union(
+            fitted, details, control, control_details = fit_union(
                 data, original, ids, receiver_ids, candidate, [*source, *train], cfg,
+                donor_crops=len(source),
             )
             reduction, wins, _ = measure(fitted, reserved, comparison, 1.0)
             details.update(
                 reserved_error_reduction=reduction, reserved_views_improved=wins, reserved_views=len(reserved),
             )
-            selection = [{"world": receiver, "train": train, "reserved": reserved}]
+            selection = [
+                {"world": receiver, "train": train, "reserved": reserved},
+                {"world": tracks["means"][candidate["source_ids"]], "train": source, "reserved": []},
+            ]
             return fitted, selection, {
                 "coverage": coverage, "trials": trials, "candidates": [candidate],
                 "donor_splats": len(ids), "receiver_splats": len(receiver_ids), "fit": details,
-            }
-        return None, [], {"coverage": coverage, "trials": trials, "candidates": []}
+            }, (control, control_details)
+        return None, [], {"coverage": coverage, "trials": trials, "candidates": []}, None
 
     accepted = []
     for _, candidate, ids, train, reserved, receiver, comparison, _ in ranked:
@@ -326,5 +330,12 @@ def fit_rgb_repeats(data, tracks, candidates, method, cfg):
         "candidates": [edit["candidate"] for edit in retained],
     }
     if not retained:
-        return None, [], report
-    return combine(retained), retained, report
+        return None, [], report, None
+    if cfg.freeze:
+        for edit in retained:
+            within = spatial_primitives(edit["world"])
+            edit["owned_receiver_ids"] = owned_primitives(within, edit["train"]) if len(within) else within
+        if not any(len(edit["owned_receiver_ids"]) for edit in retained):
+            report["skip_reason"] = "No original receiver splats qualified for the matched frozen control"
+            return None, [], report, None
+    return combine(retained), retained, report, None

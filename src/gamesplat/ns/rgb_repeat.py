@@ -44,6 +44,7 @@ def refine_rgb_texture(run_dir, manifest, output, cfg):
                 raise ValueError("Repeat discovery and Splatfacto use different camera calibration")
 
     methods = {}
+    controls = {}
     regions = {}
     report = {
         "dataset": str(dataset),
@@ -53,25 +54,33 @@ def refine_rgb_texture(run_dir, manifest, output, cfg):
         "source_checkpoint_sha256": source_hash,
         "discovered_repeats": len(candidates),
         "methods": methods,
+        "controls": controls,
     }
     additions = None
+    receiver_rows = None
     count = len(data.model.gauss_params["means"])
     for method in cfg.methods:
-        fitted, selection, fit = fit_rgb_repeats(data, tracks, candidates, method, cfg)
+        fitted, selection, fit, control = fit_rgb_repeats(data, tracks, candidates, method, cfg)
         method_report = methods[method] = {"repeat_fit": fit}
         if fitted is None:
             reason = ("No verified 3D repeat supported union fitting" if method == "union"
                       else "No repeat transfer improved reserved training views")
-            method_report.update(status="skipped", reason=reason)
+            method_report.update(status="skipped", reason=fit.get("skip_reason", reason))
             continue
         method_output = output / method
         method_output.mkdir()
-        regions[method] = _receiving_regions(tracks, selection)
-        method_report["status"] = "complete"
+        regions[method] = _scoring_regions(tracks, selection)
+        control_name = "control" if len(cfg.methods) == 1 else f"{method}_control"
+        method_report.update(status="complete", control=control_name)
         if method == "donor":
             additions = {key: value[count:].detach().cpu() for key, value in fitted.items()}
             method_report["added_splats"] = len(fitted["means"]) - count
+            if cfg.freeze:
+                owned = np.unique(np.concatenate([item["owned_receiver_ids"] for item in selection]))
+                receiver_rows = torch.from_numpy(owned)
         else:
+            regions["union_receiver"] = _scoring_regions(tracks, selection[:1])
+            regions["union_donor"] = _scoring_regions(tracks, selection[1:])
             ply = method_output / "splat.ply"
             values = {key: value.cpu().numpy() for key, value in fitted.items()}
             write_gaussian_ply(ply, values)
@@ -79,23 +88,37 @@ def refine_rgb_texture(run_dir, manifest, output, cfg):
             method_report.update(ply_path=str(ply), config_path=str(config),
                                  checkpoint_path=str(checkpoint), ply_sha256=file_sha256(ply),
                                  gaussian_count_delta=len(fitted["means"]) - count)
-        del fitted, selection
+            control_values, control_details = control
+            control_ply = output / control_name / "splat.ply"
+            control_ply.parent.mkdir()
+            write_gaussian_ply(control_ply, {key: value.cpu().numpy() for key, value in control_values.items()})
+            controls[control_name] = {
+                **control_details, "ply_path": str(control_ply), "ply_sha256": file_sha256(control_ply),
+            }
+            del control_values
+        del fitted, selection, control
     del data
     torch.cuda.empty_cache()
 
-    if any(method["status"] == "complete" for method in methods.values()):
+    if additions is not None:
         steps = cfg.refinement_iterations
-        report["control"] = continue_splatfacto(dataset, manifest, source, output / "control", steps)
-        if additions is not None:
-            methods["donor"].update(
-                continue_splatfacto(dataset, manifest, source, output / "donor", steps, additions=additions)
-            )
+        control_name = methods["donor"]["control"]
+        controls[control_name] = continue_splatfacto(
+            dataset, manifest, source, output / control_name, steps, editable_rows=receiver_rows,
+        )
+        donor_rows = receiver_rows
+        if receiver_rows is not None:
+            added = len(additions["means"])
+            donor_rows = torch.cat((receiver_rows, torch.arange(count, count + added)))
+        methods["donor"].update(continue_splatfacto(
+            dataset, manifest, source, output / "donor", steps, additions=additions, editable_rows=donor_rows,
+        ))
     if file_sha256(source) != source_hash:
         raise RuntimeError("The source checkpoint changed during repeat refinement")
     return report, regions
 
 
-def _receiving_regions(tracks, selection):
+def _scoring_regions(tracks, selection):
     worlds = [item["world"] for item in selection]
     cameras = [
         tracks["poses"][[batch["index"] for batch in (*item["train"], *item["reserved"])]]

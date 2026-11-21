@@ -57,7 +57,8 @@ def run_texture(run_dir, cfg, output=None):
         if complete:
             from .ns.texture_validation import score_texture
 
-            report["scores"] = score_texture(run_dir, output, complete, report["control"], regions)
+            arms = {**complete, **report["controls"]}
+            report["scores"] = score_texture(run_dir, output, arms, regions)
         if report["source_manifest_sha256"] != file_sha256(manifest_path):
             raise RuntimeError("Source run changed during texture refinement")
         report.update(status="complete" if complete else "skipped", elapsed_seconds=time.monotonic()-start)
