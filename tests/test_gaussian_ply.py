@@ -30,3 +30,15 @@ def test_truncated_ply_is_rejected(tmp_path):
     path = tmp_path/'model.ply';write_fixture(path, truncate=True)
     with pytest.raises(ValueError, match='declared shape'):
         read_gaussian_ply(path)
+
+
+def test_written_gaussian_ply_preserves_standard_array_fields(tmp_path):
+    from gamesplat.gaussian_ply import write_gaussian_ply
+
+    source = tmp_path / "source.ply"
+    write_fixture(source)
+    values = read_gaussian_ply(source)
+    result = tmp_path / "result.ply"
+    write_gaussian_ply(result, values)
+    for name, value in read_gaussian_ply(result).items():
+        np.testing.assert_array_equal(value, values[name])

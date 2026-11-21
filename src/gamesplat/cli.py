@@ -1,4 +1,4 @@
-"""Command line interface for the texture-refinement experiment."""
+"""Command line interface for Gaussian texture refinement."""
 
 import argparse
 import json
@@ -24,6 +24,9 @@ def main():
     texture.add_argument("--run-dir", type=Path, required=True)
     texture.add_argument("--config", type=Path, required=True)
     texture.add_argument("--output", type=Path, help="Fresh output directory; defaults to RUN/texture/METHOD")
+    texture.add_argument("--evidence-from", type=Path, help="Reuse a completed atlas-method audit")
+    texture_test = sub.add_parser("texture-test", help="Score texture output on the declared test split")
+    texture_test.add_argument("--run-dir", type=Path, required=True)
     for name in ("evaluate", "render", "export"):
         command = sub.add_parser(name)
         command.add_argument("--run-dir", type=Path, required=True)
@@ -38,7 +41,12 @@ def main():
         elif args.command == "run":
             result = run_workflow(args.dataset, args.run_dir, cfg)
         elif args.command == "texture":
-            result = run_texture(args.run_dir, cfg, args.output)
+            result = run_texture(args.run_dir, cfg, args.output, evidence_from=args.evidence_from)
+        elif args.command == "texture-test":
+            from .ns.texture_validation import evaluate_texture_validation
+
+            report = evaluate_texture_validation(args.run_dir, split="test")
+            result = {"views": len(report["filenames"]), "summary": report["summary"]}
         else:
             result = produce_artifact(args.command, args.run_dir, getattr(args, "camera_path", None),
                                       baseline=args.baseline)

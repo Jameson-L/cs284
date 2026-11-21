@@ -32,6 +32,19 @@ def bounded_rotation(value, degrees):
     return value/torch.sqrt(1+value.square().sum(-1, keepdim=True))*math.radians(degrees)
 
 
+def canonical_gaussians(world, rotation, translation, scale, quaternion, gain):
+    """Invert the fitter's instance transform and base color gain."""
+    inverse = quaternion * quaternion.new_tensor([1, -1, -1, -1])
+    return {
+        **world,
+        "means": (world["means"] - translation) @ rotation / scale,
+        "scales": world["scales"] - scale.log(),
+        "quats": quaternion_product(inverse, world["quats"]),
+        "features_dc": (world["features_dc"] - (.5*gain - .5)/SH_C0) / gain,
+        "features_rest": world["features_rest"] / gain,
+    }
+
+
 class InstancedGaussianParameters(nn.Module):
     """Sharing is the only difference between the two matched optimization arms.
 
@@ -47,11 +60,14 @@ class InstancedGaussianParameters(nn.Module):
                  independent_geometry=False, tangent_offset_limit=.5, normal_offset_limit=.1,
                  scale_limit=1.5, rotation_limit=15., opacity_limit=4.,
                  light_gain_limit=.3, light_bias_limit=.1, geometry_regularization=.0001,
-                 color_regularization=.00001, lighting_regularization=.0001):
+                 color_regularization=.00001, lighting_regularization=.0001, *,
+                 canonical_template=None):
         super().__init__()
         self.names = tuple(original)
         self.shared = shared
-        self.instances, self.count = len(rotations), len(source)
+        template = (canonical_template if canonical_template is not None
+                    else {name: value[source] for name, value in original.items()})
+        self.instances, self.count = len(rotations), len(template["means"])
         self.template_count = 1 if shared and not independent_geometry else self.instances
         self.color_count = 1 if shared else self.instances
         self.harmonic_count = self.instances if independent_harmonics else self.color_count
@@ -67,7 +83,7 @@ class InstancedGaussianParameters(nn.Module):
             copies = (self.harmonic_count if name == "features_rest" else
                       self.color_count if name == "features_dc" else self.template_count)
             shape = (copies,)+(1,)*value.ndim
-            self.register_buffer("template_"+name, value[source].detach()[None].repeat(shape))
+            self.register_buffer("template_"+name, template[name].detach()[None].repeat(shape))
         for name, value in (("rotations", rotations), ("translations", translations), ("instance_scale", scales),
                             ("centers", centers), ("frames", frames), ("extents", extents),
                             ("base_gain", gains)):
@@ -85,7 +101,7 @@ class InstancedGaussianParameters(nn.Module):
                              if self.harmonic_count == 1 else torch.arange(self.instances, device=device))
         mask = torch.ones(self.instances, 1, device=device, dtype=dtype); mask[0] = 0
         self.register_buffer("instance_mask", mask)
-        self.register_buffer("radius", original["scales"][source].exp().max(-1).values.detach())
+        self.register_buffer("radius", template["scales"].exp().max(-1).values.detach())
         uv = tensor(uv)-.5
         self.register_buffer("lighting_basis", torch.stack([torch.ones_like(uv[:, 0]), uv[:, 0], uv[:, 1],
                                                             uv[:, 0]*uv[:, 1]], -1))
@@ -134,13 +150,9 @@ class InstancedGaussianParameters(nn.Module):
             raise ValueError("Custom instance initialization requires independent non-source parameters")
         rotation, translation, scale = self.rotations[instance], self.translations[instance], self.instance_scale[instance]
         gain = self.base_gain[instance]
-        q_inverse = self.base_rotation_quaternions[instance]*gain.new_tensor([1, -1, -1, -1])
-        canonical = dict(world_parameters)
-        canonical["means"] = (world_parameters["means"]-translation)@rotation/scale
-        canonical["scales"] = world_parameters["scales"]-scale.log()
-        canonical["quats"] = quaternion_product(q_inverse, world_parameters["quats"])
-        canonical["features_dc"] = (world_parameters["features_dc"]-(.5*gain-.5)/SH_C0)/gain
-        canonical["features_rest"] = world_parameters["features_rest"]/gain
+        canonical = canonical_gaussians(
+            world_parameters, rotation, translation, scale, self.base_rotation_quaternions[instance], gain,
+        )
         for name, value in canonical.items():
             if value.shape != getattr(self, "template_"+name)[instance].shape:
                 raise ValueError("Custom instance does not match the fixed Gaussian budget")

@@ -1,0 +1,3 @@
+texture:
+  method: independent_template
+  compare_methods: [shared_material]

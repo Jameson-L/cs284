@@ -1,13 +1,9 @@
 # GameSplat
 
-GameSplat studies texture refinement for repeated planar materials in Gaussian splats.
-It takes an already calibrated COLMAP/Nerfstudio dataset, trains a fixed-pose
-Splatfacto initialization, finds repeated texture regions on reconstructed planes,
-and jointly optimizes a shared Gaussian template.
-
-```text
-calibrated images + poses -> Splatfacto initialization -> periodic-material discovery -> shared-template refinement
-```
+GameSplat refines Gaussian splats of games with repeated textures and 3D assets.
+It trains Splatfacto from calibrated COLMAP or Nerfstudio images and poses, then
+uses better-observed repeats to refine weaker instances. The result is a standard
+Gaussian-splat PLY.
 
 ## Setup
 
@@ -42,96 +38,79 @@ gamesplat texture --run-dir runs/scene-baseline --config configs/default.yaml
 individual commands. `evaluate`, `render`, and `export` use the texture result
 by default; add `--baseline` to inspect the fixed-pose initialization.
 
-The refinement stage writes its derived PLY to `RUN/texture/METHOD/splat.ply`,
-then evaluates the baseline and every fitted method on the held-out validation
-split. When the evidence does not certify a repeated material, `on_no_match: skip`
-writes the unaltered baseline PLY and records the reason.
+Refinement writes a standard PLY to `RUN/texture/METHOD/splat.ply` and records
+full-frame and receiving-region PSNR in `validation.json`. The refinement stage leaves the
+source checkpoint and dataset read-only. With `on_no_match: skip`, the stage exports the
+unrefined PLY when the training evidence does not support transfer.
 
-## Texture refinement
+## Texture presets
 
-Texture discovery rectifies dominant planes from the calibrated sparse point cloud,
-constructs atlases from sampled training views, and retrieves a bounded shortlist
-of visually similar periodic patches. The observation audit checks both patches
-across all training views to establish donor direction and verify the texture.
-By default the donor must have at least 1.5× the receiver's sampling resolution.
-Set `texture.proposal_priority: texture_error` to prioritize similar patches with
-a large difference in high-frequency reconstruction error on the training atlas.
-`recoverable_error` ranks pairs by how well the aligned donor predicts the
-receiver's high-frequency rendering residual.
-Only the highest-ranked `ownership_candidates` proceed to the rasterizer-gradient
-ownership check. Template fits share Gaussian template
-geometry and base appearance across a donor/receiver pair while retaining bounded
-per-instance appearance and pose adjustments. All fitting uses training views.
+Pick one preset with `--config` on either `run` or `texture`.
 
-### Inputs and outputs
-
-The source run records the calibrated dataset and Splatfacto checkpoint. The source
-checkpoint is read-only. Each refinement produces:
-
-- `baseline.ply`: an exact export of the source Gaussian parameters.
-- `periodic/discovery`: periodic material proposals from the rectified atlases.
-- `periodic/observations` and `periodic/ownership`: training-view evidence used to
-  select the shared group.
-- `periodic/fit`: method PLYs and trainable parameters.
-- `splat.ply`: the selected texture result.
-- `inference`: a Nerfstudio checkpoint containing the selected standard parameters.
-- `validation.json`: full-frame and fixed receiving-region PSNR for the baseline
-  and every fitted method on held-out validation images.
-
-### Shared-template fitting
-
-The fitter identifies one donor/receiver material pair with independent visible
-evidence. It preserves all non-selected background Gaussians. Selected regions are
-represented by a common template and rigid instance transforms. The fit optimizes
-template geometry, spherical-harmonic appearance, bounded transform updates, and
-bounded per-instance lighting terms. `shared_material` shares DC color while each
-instance retains higher-order directional appearance.
-
-Methods are configured through `texture.method`:
-
-| Method | Shared parameters |
+| Preset in `configs/` | Transfer |
 | --- | --- |
-| `independent_template` | No cross-instance sharing. |
-| `shared_template` | Geometry and all spherical-harmonic coefficients. |
-| `shared_material` | Geometry and DC color; directional appearance remains instance-specific. |
-| `shared_color` | DC color only. |
-| `donor_basis_self_color` | Donor geometry basis with receiver-specific appearance. |
-| `donor_detail_residual` | Frequency-gated donor color correction on the original receiver Gaussians. |
-| `donor_projected_fit` | Fit receiver colors to training photographs and the donor texture reprojected through the existing receiver splats. |
-| `receiver_color_fit` | Matched color refit using receiver training photographs only. |
-| `donor_projected_delta` | Add the color difference between the donor fit and the matched receiver-only fit to the original splat. |
-| `donor_native_fit` | Fit colors with footprint-matched guide images at the receiver's training cameras. |
-| `receiver_native_fit` | Matched native-view fit with receiver-only evidence. |
-| `donor_layout_residual` | Add aligned donor footprints and fit their color and opacity from receiver images. |
-| `donor_material_residual` | Initialize the added footprints with exposure-adjusted donor base colors. |
-| `shifted_layout_residual` | Fit the same added footprints with their texture phase shifted as a control. |
-| `receiver_layout_residual` | Place the same number of added footprints using receiver training residuals. |
+| `texture-donor-initialization.yaml` | Add low-opacity copies of verified donor Gaussians and resume ordinary Splatfacto. Both arms warm up for 2,000 steps and then train for another 1,920 steps from the same checkpoint. |
+| `texture-donor-overlay.yaml` | Add aligned 3D donor Gaussians. Fit their color and opacity locally while preserving existing splats. |
+| `texture-donor-photo-overlay.yaml` | Refit donor base colors from donor photographs before adding and locally fitting the copy. |
+| `texture-donor-replacement.yaml` | Initialize with aligned 3D donor copies and jointly fit their opacity, color, a small placement adjustment, and attenuation of existing receiver splats. |
+| `texture-donor-delta.yaml` | Rank donor color guides by their added value on reserved training views. Apply the difference between donor-assisted and receiver-only fits to the original Gaussian colors. |
+| `texture-donor-layout.yaml` | Add aligned donor footprints using receiver colors. Compare with shifted donor footprints and an equal-count receiver-only overlay. |
+| `texture-shared-material.yaml` | Share geometry, opacity, and base color across the copies. Keep directional appearance instance-specific and compare with independent fitting. |
+| `texture-independent-template.yaml` | Copy donor geometry into each matched region and refine instances independently. Compare with a shared-material fit. |
+| `texture-gaussian-union.yaml` | Compare donor-copy templates with a registered union of donor and receiver Gaussians. Includes shared and independent union fits and a donor-only control at the union's splat count. |
+| `texture-donor-layout-screened.yaml` | Choose the layout using two held-back training folds and an equal-count receiver-only control before fitting the final overlay. |
 
-`texture.compare_methods` writes additional outputs using the same selected
-patches. Template methods share an optimization schedule. The residual method
-keeps the original geometry and calibrates the color correction on training crops.
-Use `configs/texture-donor-delta.yaml` to run the donor-only color correction.
-It screens both donor strength and correction gain by rendering the baked
-correction in the receiving region of training views excluded from the fit.
-Use `configs/texture-donor-layout.yaml` to compare the aligned donor overlay
-with shifted and receiver-only layouts at the same primitive count. Each method
-fits the added splats and keeps the original primitives in the exported PLY.
-For native-view fitting, `texture.native_texture_model: borrowed_lattice` uses
-the donor to estimate the texel grid and the receiver to estimate its colors.
-The control estimates both from the receiver.
-`texture.native_bake_basis: surface` adds the same fine layer of planar splats
-to both native-view fits. This lets the fit represent detail between existing
-Gaussians and still exports a standard PLY. The default fits existing splats.
-`texture.native_texture_model: native_texels` fits texel colors directly from
-camera pixels by integrating each pixel's projected footprint over the lattice.
-Both arms use the same lattice. The donor fit can also use the donor's colors.
+The first four presets find matches using image features triangulated from
+calibrated, undistorted training images and verify a 3D alignment at reserved
+training camera positions. Donor initialization compares against ordinary
+continuation with the same Adam state and learning-rate schedule. The other 3D
+presets use a 2,000-step ordinary continuation control and accept local fits
+that improve on reserved training positions. The settings
+`repeat_maximum_frames`, `repeat_warmup_steps`, and `repeat_continuation_steps`
+control frame sampling and continuation. The source checkpoint must be a
+trainable Splatfacto checkpoint with its optimizer and scheduler state.
 
-### Evidence policy
+The atlas methods use plane charts to find material repeats. They still use
+3D Gaussians for rendering and export. The default `shared_material` fits a
+shared geometry and base color with separate directional appearance.
+`independent_template` copies the donor basis and refines the two instances
+independently. The template family also supports `shared_template` and `shared_color`.
 
-The stage accepts planar repetitions only when atlas retrieval, independent
-training-view checks, chart visibility, resolution advantage, and primitive
-ownership all pass. It does not inspect held-out images while discovering or fitting
-the template. After fitting, it evaluates each arm with the same receiver-region
-mask derived from baseline geometry, depth, opacity, and visibility. With
-`texture.on_no_match: skip`, the output PLY is the exact baseline; with `error`,
-refinement stops without producing an active result.
+The union ablation maps the receiver Gaussians into donor coordinates and pools
+them with the original donor Gaussians. Both union arms start from the same pooled
+template, use the same training crops and schedule, and export separate PLYs.
+`shared_union` ties geometry, opacity, and base color while retaining separate
+directional appearance. `independent_union` fits each copy independently.
+`matched_donor_template` splits donor splats to match the union count while
+preserving their initial combined peak opacity.
+
+## Reproducing comparisons
+
+Use the same baseline checkpoint, calibrated dataset, and preset on each rerun.
+Give every comparison a new output directory.
+
+```bash
+gamesplat texture --run-dir runs/scene-baseline \
+  --config configs/texture-donor-initialization.yaml \
+  --output runs/scene-baseline/texture/donor-initialization
+gamesplat texture-test --run-dir runs/scene-baseline
+gamesplat export --run-dir runs/scene-baseline
+```
+
+On Modal use `--action texture`, the corresponding `--scene` and `--run-id`,
+`--config`, and a fresh `--texture-output`. Use `--action texture-test` to score
+an explicitly declared test split. The atlas presets can reuse matching
+calibration and observations with `--evidence-from`.
+
+| Experiment | Held-out receiving-region result |
+| --- | --- |
+| 3D donor initialization | **+0.43 dB native and +0.29 dB half-resolution on validation** over ordinary continuation in the integrated pipeline. Full-frame PSNR was effectively tied. |
+| 3D overlay, donor-photo overlay, and partial replacement | **+0.50 to +0.54 dB native on test** over continuation. Validation scores decreased. |
+| Donor color delta | **+0.084 dB on test** versus the frozen checkpoint. |
+| Donor layout selected with held-back fitting | **+0.14 dB on test** over a receiver-only overlay on four views. |
+
+Those scores are patch metrics. Receiving masks come from the same training
+geometry for every evaluated arm. Validation and test images are excluded from
+discovery, candidate selection, and fitting. The supplied-match sparse repair
+runs are coverage ablations and their scores are separate from the automatic
+pipeline results.

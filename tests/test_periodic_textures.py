@@ -4,7 +4,6 @@ import numpy as np
 from gamesplat.periodic_textures import (
     donor_agreement,
     donor_frequency_agreement,
-    match_material_bank,
     material_periods,
     propose_material_pairs,
     recoverable_texture_error,
@@ -126,38 +125,6 @@ def test_material_donors_must_be_physical_patches_rather_than_phase_variants():
     assert not material_disjoint(a, {"world": np.rot90(world, 1)})
     assert material_disjoint(a, {"world": world+[1, 0, 0]})
     assert material_disjoint(a, {"world": world+[0, 0, 1]})
-
-
-def test_bank_matches_separate_surfaces_and_rejects_duplicate_phase_evidence():
-    rng = np.random.default_rng(88)
-    y, x = np.mgrid[:64, :64]
-    coarse = .4+.1*np.cos(2*np.pi*x/64)+.1*np.sin(2*np.pi*y/64)
-    texture = np.repeat(coarse[..., None], 3, -1).astype(np.float32)
-    texture += .06*cv2.resize(rng.uniform(-1, 1, (24, 24, 3)).astype(np.float32), (64, 64))
-    low = cv2.resize(cv2.resize(texture, (16, 16), interpolation=cv2.INTER_AREA), (64, 64))
-    world = np.stack([x/64, y/64, x*0], -1).astype(np.float32)
-    tiles = [{"rgb": im, "world": world+[0, 0, z], "resolution": q,
-              "support": np.ones((64, 64), bool), "plane": i}
-             for i, (im, z, q) in enumerate([(low, 0, .25), (texture, 2, 1), (texture*.8, 4, 1)])]
-    pairs, _ = match_material_bank(tiles)
-    assert len(pairs) == 1 and pairs[0]["receiver"] == 0
-    assert set(pairs[0]["donors"]) == {1, 2}
-    tiles[2]["world"] = tiles[1]["world"].copy()
-    pairs, _ = match_material_bank(tiles)
-    assert not pairs
-
-
-def test_bank_accepts_equal_resolution_repeat_consensus():
-    rng = np.random.default_rng(90)
-    y, x = np.mgrid[:64, :64]
-    texture = cv2.GaussianBlur(rng.uniform(.2, .8, (64, 64, 3)).astype(np.float32), (0, 0), 1)
-    world = np.stack([x/64, y/64, x*0], -1).astype(np.float32)
-    tiles = [{"rgb": texture, "world": world+[0, 0, z], "resolution": .8,
-              "support": np.ones((64, 64), bool), "plane": i}
-             for i, z in enumerate((0, 2, 4))]
-    pairs, diagnostics = match_material_bank(tiles)
-    assert pairs and not diagnostics
-    assert pairs[0]["evidence_mode"] == "equal_resolution_consensus"
 
 
 def test_proposals_retain_equal_atlas_scales_for_full_view_direction_check():

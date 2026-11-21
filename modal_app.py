@@ -85,35 +85,11 @@ def artifact(action: str, scene: str, run_id: str, camera_file: str = "", baseli
         volume.commit()
 
 
-@app.function(image=gpu_image, volumes={str(MOUNT): volume}, cpu=8, memory=16384, timeout=1200)
-def texture_diagnose(scene: str, run_id: str, evidence_from: str, name: str):
-    import numpy as np
-
-    from gamesplat.io import write_json
-    from gamesplat.texture_diagnostic import diagnose_donors
-
-    volume.reload()
-    run_dir = MOUNT / "runs" / safe_name(scene) / safe_name(run_id)
-    source = run_dir / "texture" / safe_name(evidence_from)
-    report = json.loads((source / "report.json").read_text())
-    evidence = Path(report["attempt"].get("evidence_from", str(source))) / "periodic"
-    with np.load(evidence / "observations" / "observations.npz") as archive:
-        observations = {key: archive[key] for key in ("images", "renders", "visible", "world",
-                                                       "intrinsics", "poses", "base_support")}
-    old = json.loads((evidence / "candidates.json").read_text())
-    result = diagnose_donors(observations, report["configuration"]["detail_donor_ratio"], old_candidates=old)
-    output = run_dir / "diagnostics" / f"{safe_name(name)}.json"
-    output.parent.mkdir(exist_ok=True)
-    write_json(output, result)
-    volume.commit()
-    return {"output": str(output), "candidates": len(result["candidates"])}
-
-
 @app.local_entrypoint()
 def main(action: str, scene: str = "scene", run_id: str = "texture", config: str = "configs/default.yaml",
          dataset: str = "", camera_path: str = "", baseline: bool = False, texture_output: str = "",
          evidence_from: str = "", gpu: str = ""):
-    """Actions: upload, run, texture, texture-diagnose, evaluate, texture-test, render, export."""
+    """Actions: upload, run, texture, evaluate, texture-test, render, export."""
     safe_name(scene)
     safe_name(run_id)
     if baseline and action not in {"evaluate", "render", "export"}:
@@ -130,10 +106,6 @@ def main(action: str, scene: str = "scene", run_id: str = "texture", config: str
         function = texture_workflow.with_options(gpu=gpu) if gpu else texture_workflow
         result = {"function_call_id": function.spawn(scene, run_id, cfg.to_dict(), output, evidence_from).object_id,
                   "scene": scene, "run_id": run_id, "status": "submitted"}
-    elif action == "texture-diagnose":
-        diagnostic_name = safe_name(texture_output or (evidence_from+"-donor-headroom"))
-        call = texture_diagnose.spawn(scene, run_id, safe_name(evidence_from), diagnostic_name)
-        result = {"function_call_id": call.object_id, "scene": scene, "run_id": run_id, "status": "submitted"}
     elif action in {"evaluate", "texture-test", "render", "export"}:
         remote_camera = ""
         if camera_path:
@@ -143,8 +115,9 @@ def main(action: str, scene: str = "scene", run_id: str = "texture", config: str
             with volume.batch_upload() as batch:
                 batch.put_file(Path(camera_path), remote_camera)
         function = artifact.with_options(gpu=gpu) if gpu else artifact
-        call = function.spawn(action, scene, run_id, str(MOUNT) + remote_camera, baseline, texture_output)
+        camera_file = str(MOUNT) + remote_camera if remote_camera else ""
+        call = function.spawn(action, scene, run_id, camera_file, baseline, texture_output)
         result = {"function_call_id": call.object_id, "scene": scene, "run_id": run_id, "status": "submitted"}
     else:
-        raise ValueError("Unknown action; use upload/run/texture/texture-diagnose/evaluate/texture-test/render/export")
+        raise ValueError("Unknown action; use upload/run/texture/evaluate/texture-test/render/export")
     print(json.dumps(result, indent=2))

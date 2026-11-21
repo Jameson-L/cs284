@@ -1,0 +1,7 @@
+texture:
+  method: donor_layout_residual
+  compare_methods: [receiver_layout_residual]
+  proposal_priority: recoverable_error
+  ownership_candidates: 8
+  iterations: 700
+  layout_fit_screen: true

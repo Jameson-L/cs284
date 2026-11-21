@@ -5,11 +5,9 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from gamesplat.ns.projected_texture import color_fit, fit_native_guides, surface_bake_basis
+from gamesplat.ns.projected_texture import color_fit
 from gamesplat.ns.layout_residual import fit_layout_residual
-from gamesplat.ns.native_texels import pixel_texels
 from gamesplat.ns import projected_texture
-from gamesplat.ns.shared_template import fit_donor_detail_residual
 from gamesplat.shared_template import SH_C0, InstancedGaussianParameters, quaternion_rotation
 
 
@@ -142,40 +140,6 @@ def test_zero_bounds_freeze_geometry_and_instance_lighting():
         torch.testing.assert_close(value, before[name], rtol=1e-6, atol=1e-6)
 
 
-@pytest.mark.parametrize("target, should_transfer", [(.52, True), (.48, False)])
-def test_donor_residual_requires_cross_view_support_and_preserves_geometry(target, should_transfer):
-    size = 32
-    y, x = np.mgrid[-1:1:complex(size), -1:1:complex(size)]
-    world = np.stack([x, y, np.zeros_like(x)], axis=-1).astype(np.float32)
-    donor = np.repeat((.5+.02*np.cos(4*np.pi*x))[..., None], 3, axis=-1).astype(np.float32)
-    reference = np.full_like(donor, .5)
-    original = {"means": torch.zeros(2, 3), "features_dc": torch.zeros(2, 3)}
-    initial_parameters = torch.nn.ParameterDict(original)
-
-    class LinearRenderer:
-        gauss_params = initial_parameters
-
-        def get_outputs(self, _camera):
-            rgb = .5+SH_C0*self.gauss_params["features_dc"][1]
-            return {"rgb": rgb.reshape(1, 1, 3)}
-
-    data = SimpleNamespace(model=LinearRenderer(), device="cpu")
-    candidate = {"metadata": {"receiver_view": 0, "pair": 0, "receiving_side": 1},
-                 "world": world, "target": donor, "band": np.ones((size, size), np.float32),
-                 "canonical_support": np.ones((size, size), dtype=bool)}
-    observations = {"renders": np.stack([reference, reference])[None, None]}
-    batches = [{"instance": 1, "camera": None, "image": torch.full((1, 1, 3), target),
-                "valid": torch.ones(1, 1, 1)} for _ in range(4)]
-    fitted, report = fit_donor_detail_residual(
-        data, original, observations, candidate, {"receiver_indices": [1]}, batches,
-    )
-    assert (report["training_cross_view_mse_reduction"] > 0) == should_transfer
-    assert bool(torch.any(fitted["features_dc"][1] > 0)) == should_transfer
-    torch.testing.assert_close(fitted["features_dc"][0], original["features_dc"][0])
-    torch.testing.assert_close(fitted["means"], original["means"])
-    assert data.model.gauss_params is initial_parameters
-
-
 def test_projected_fit_applies_donor_loss_only_to_receiver_colors():
     original = {"means": torch.zeros(2, 3), "features_dc": torch.zeros(2, 3)}
     initial_parameters = torch.nn.ParameterDict(original)
@@ -204,65 +168,6 @@ def test_projected_fit_applies_donor_loss_only_to_receiver_colors():
     torch.testing.assert_close(fitted["features_dc"][0], original["features_dc"][0])
     torch.testing.assert_close(fitted["means"], original["means"])
     assert renderer.gauss_params is initial_parameters
-
-
-def test_native_fit_uses_color_deltas_from_the_exact_baseline_render():
-    original = {"means": torch.zeros(2, 3), "features_dc": torch.zeros(2, 3)}
-    initial_parameters = torch.nn.ParameterDict(original)
-
-    class LinearRenderer:
-        gauss_params = initial_parameters
-
-        def get_outputs(self, _camera):
-            rgb = .5+SH_C0*self.gauss_params["features_dc"][1]
-            return {"rgb": rgb.expand(2, 2, 3)}
-
-    renderer = LinearRenderer()
-    data = SimpleNamespace(model=renderer, device="cpu")
-    y, x = torch.meshgrid(torch.tensor([-.5, .5]), torch.tensor([-.5, .5]), indexing="ij")
-    mask = torch.ones(2, 2, 1)
-    batch = {"camera": None, "chart_grid": torch.stack((x, y), dim=-1)[None], "valid": mask, "roi": mask,
-             "image": torch.full((2, 2, 3), .515)}
-    guide = {"support": np.ones((2, 2), bool), "derivatives": {
-        "receiver_photo": np.zeros((2, 2, 3), np.float32),
-        "masked_registration": np.full((2, 2, 3), .03, np.float32),
-    }}
-    control, _ = fit_native_guides(data, original, [1], [(batch, guide)], [1., 0.], 60, 1)
-    fitted, stats = fit_native_guides(data, original, [1], [(batch, guide)], [.5, .5], 60, 1)
-    torch.testing.assert_close(control["features_dc"], original["features_dc"])
-    assert fitted["features_dc"][1].min() > 0
-    torch.testing.assert_close(fitted["features_dc"][0], original["features_dc"][0])
-    torch.testing.assert_close(fitted["means"], original["means"])
-    assert stats["guide_error_reduction"] > .9
-    assert renderer.gauss_params is initial_parameters
-
-
-def test_surface_bake_preserves_source_primitives_and_uses_common_visible_interior():
-    original, _ = template_scene()
-    y, x = np.mgrid[:16, :16]/15
-    world = np.stack([x, y, np.full_like(x, -3)], axis=-1)
-    support = np.ones((16, 16), dtype=bool)
-    support[:4] = False
-    guide = {"support": support, "baseline": np.full((16, 16, 3), .5, np.float32)}
-    selected = [({"index": index}, guide) for index in range(2)]
-    poses = np.broadcast_to(np.eye(4), (2, 4, 4))
-    values, ids = surface_bake_basis(original, world, [2, 3], selected, poses)
-    assert ids == [2, 3, *range(5, 53)]
-    for key in original:
-        torch.testing.assert_close(values[key][:5], original[key])
-    assert torch.all(values["means"][5:, 1] > 4/15)
-    assert torch.all(values["means"][5:, 2] > -3)
-    torch.testing.assert_close(values["features_dc"][5:], torch.zeros(48, 3))
-
-
-def test_native_camera_pixel_integrates_texels_on_both_sides_of_an_edge():
-    y, x = np.mgrid[:32, :32]
-    world = np.stack([x, -y, -np.ones_like(x)], -1).astype(np.float32)
-    bins, inside, _ = pixel_texels(world, np.array([[12, 10], [10, 10], [0, 0]]),
-                                     [1, 1, .5, .5], np.eye(4), [[4, 4], [0, 0]], np.zeros(2))
-    np.testing.assert_array_equal(inside, [True, True, False])
-    np.testing.assert_array_equal(np.unique(bins[0], return_counts=True)[1], [8, 8])
-    assert (bins[1] == bins[0].min()).all()
 
 
 def test_projected_screen_evaluates_the_same_color_delta_that_will_be_baked(monkeypatch):

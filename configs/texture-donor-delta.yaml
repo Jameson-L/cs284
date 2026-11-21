@@ -1,6 +1,6 @@
 texture:
   method: donor_projected_delta
-  equal_resolution_consensus: false
-  proposal_priority: texture_error
+  compare_methods: [receiver_color_fit, donor_projected_fit]
+  proposal_priority: recoverable_error
   ownership_candidates: 8
   iterations: 300

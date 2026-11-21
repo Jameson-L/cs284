@@ -288,94 +288,6 @@ def material_disjoint(a, b):
     return overlap < .02*min(abs(cv2.contourArea(q)) for q in quads)
 
 
-def match_material_bank(tiles, maximum_receivers=24):
-    """Search material instances across planes and phase hypotheses, train only."""
-    if not tiles:
-        return [], []
-    size = tiles[0]["rgb"].shape[0]
-    images = [t["rgb"]/max(float(t["rgb"].mean()), .03) for t in tiles]
-    confidence = [frequency_confidence([np.eye(2)*t["resolution"]], size) for t in tiles]
-    interior = np.zeros((size, size), bool); interior[5:-5, 5:-5] = True
-    pairs, diagnostics = [], []
-    for receiver, tile in enumerate(tiles):
-        q = tile["resolution"]
-        eligible = [d for d, donor in enumerate(tiles) if donor["resolution"] >= max(.5, .9*q)
-                    and material_disjoint(tile, donor)]
-        if len(eligible) < 2:
-            continue
-        sigma = .5/max(q, .08)
-        a = cv2.GaussianBlur(images[receiver], (0, 0), sigma)
-        # Rank using compact descriptors, then verify full canonical images.
-        descriptor = cv2.resize(a[5:-5, 5:-5], (16, 16)).ravel()
-        descriptor -= descriptor.mean(); descriptor /= max(np.linalg.norm(descriptor), 1e-8)
-        vectors, identifiers = [], []
-        for donor in eligible:
-            b = cv2.GaussianBlur(images[donor], (0, 0), sigma)
-            for rotation in range(4):
-                value = cv2.resize(np.rot90(b, rotation)[5:-5, 5:-5], (16, 16)).ravel()
-                value -= value.mean(); value /= max(np.linalg.norm(value), 1e-8)
-                vectors.append(value); identifiers.append((donor, rotation))
-        scores = np.asarray(vectors)@descriptor
-        matches, used = [], set()
-        for index in np.argsort(scores)[::-1]:
-            if scores[index] < .9:
-                break
-            donor, rotation = identifiers[index]
-            if donor in used:
-                continue
-            image = np.rot90(images[donor], rotation)
-            score = correlation(a, cv2.GaussianBlur(image, (0, 0), sigma), interior)
-            if score < .9:
-                continue
-            used.add(donor)
-            matches.append({"donor": donor, "rotation": rotation, "score": score, "image": image})
-        matches.sort(key=lambda m: -m["score"])
-        if len(matches) < 2:
-            continue
-        first = matches[0]
-        alternatives = [m for m in matches[1:] if material_disjoint(tiles[first["donor"]], tiles[m["donor"]])]
-        if not alternatives:
-            continue
-        second = alternatives[0]
-        detail_band = np.maximum(np.minimum(confidence[first["donor"]], confidence[second["donor"]])
-                                 - confidence[receiver], 0)
-        consensus = detail_band.mean() < .005
-        band = (np.minimum(confidence[first["donor"]], confidence[second["donor"]])
-                if consensus else detail_band)
-        support = tile["support"] & np.rot90(tiles[first["donor"]]["support"], first["rotation"])
-        support &= np.rot90(tiles[second["donor"]]["support"], second["rotation"])
-        agreement = donor_agreement(first["image"], second["image"], band, support)
-        row = {"receiver": receiver, "donors": [m["donor"] for m in (first, second)],
-               "rotations": [m["rotation"] for m in (first, second)], "agreement": agreement,
-               "band_fraction": float(band.mean()), "score": float(first["score"]),
-               "evidence_mode": "equal_resolution_consensus" if consensus else "detail_transfer"}
-        if (band.mean() < .005 or agreement["correlation"] < .85 or agreement["local_quartile"] < .5
-                or agreement["active_regions"] < 4 or agreement["detail_std"] < .002):
-            diagnostics.append(dict(row, rejected="whole_donors_disagree")); continue
-        ambiguous = False
-        for alternative in alternatives[1:]:
-            if alternative["score"] < first["score"]-.025:
-                break
-            if not material_disjoint(tiles[second["donor"]], tiles[alternative["donor"]]):
-                continue
-            check_band = np.maximum(np.minimum(confidence[first["donor"]], confidence[alternative["donor"]])-confidence[receiver], 0)
-            check = donor_agreement(first["image"], alternative["image"], check_band, support)
-            if check["correlation"] < .8 or check["local_quartile"] < .4:
-                ambiguous = True; break
-        if ambiguous:
-            diagnostics.append(dict(row, rejected="ambiguous_material_identity")); continue
-        pairs.append(row)
-    pairs.sort(key=lambda p: -p["band_fraction"]*p["agreement"]["detail_std"])
-    selected = []
-    for pair in pairs:
-        if any(not material_disjoint(tiles[pair["receiver"]], tiles[p["receiver"]]) for p in selected):
-            continue
-        selected.append(pair)
-        if len(selected) >= maximum_receivers:
-            break
-    return selected, diagnostics
-
-
 def recoverable_texture_error(receiver, donor, rotation):
     """Estimate the repeat's ability to predict the receiver's actual residual."""
     support = receiver["support"] & np.rot90(donor["support"], rotation)
@@ -471,8 +383,8 @@ def propose_material_pairs(tiles, neighbors, maximum_pairs, maximum_rotation, *,
     return selected
 
 
-def discover_cached_materials(cache, output, phase_steps=4, period_tolerance=.03, maximum_receivers=24,
-                              *, maximum_proposals=None, proposal_neighbors=4, maximum_rotation=15,
+def discover_cached_materials(cache, output, phase_steps=4, period_tolerance=.03,
+                              *, maximum_proposals=32, proposal_neighbors=4, maximum_rotation=15,
                               proposal_priority="similarity"):
     """Run whole-pattern discovery on every cached plane, without chosen tiles."""
     from pathlib import Path
@@ -508,7 +420,7 @@ def discover_cached_materials(cache, output, phase_steps=4, period_tolerance=.03
     for hypothesis in sorted(hypotheses, key=lambda h: h["period"]):
         if not any(abs(hypothesis["period"]/p-1) < period_tolerance for p in periods):
             periods.append(hypothesis["period"])
-    proposals, predictions, shortlist = {}, [], []
+    proposals, shortlist = {}, []
     for period in periods:
         tiles = []
         for identifier, atlas in aligned.items():
@@ -519,65 +431,31 @@ def discover_cached_materials(cache, output, phase_steps=4, period_tolerance=.03
                     sampled = periodic_tiles(atlas, [period/step]*2, [phase_x, phase_y],
                                              keep_detail=proposal_priority == "recoverable_error")
                     tiles.extend(dict(t, plane=identifier, phase=[float(phase_x), float(phase_y)]) for t in sampled)
-        if maximum_proposals is not None:
-            matches = propose_material_pairs(tiles, proposal_neighbors, maximum_proposals, maximum_rotation,
-                                             proposal_priority=proposal_priority)
-            shortlist.extend((score, period, tiles[anchor], tiles[other], turn)
-                             for score, anchor, other, turn in matches)
-            proposals[str(period)] = {"tiles": len(tiles), "proposals": len(matches)}
-            print(f"Material proposals at period {period:.6f}: {len(tiles)} tiles, {len(matches)} pairs", flush=True)
-            continue
-        pairs, rejected = match_material_bank(tiles, maximum_receivers=maximum_receivers)
-        proposals[str(period)] = {"tiles": len(tiles), "pairs": pairs, "diagnostics": rejected}
-        for pair in pairs:
-            selected = [tiles[d] for d in pair["donors"]]
-            predictions.append({"pair": pair, "receiver": tiles[pair["receiver"]],
-                                "donors": selected, "period": period})
-        print(f"Cross-plane material period {period:.6f}: {len(tiles)} tiles, {len(pairs)} receivers", flush=True)
-    predictions.sort(key=lambda p: -p["pair"]["band_fraction"]*p["pair"]["agreement"]["detail_std"])
-    selected, records = [], []
-    if maximum_proposals is not None:
-        def priority(proposal):
-            score, _, first, second, turn = proposal
-            return material_pair_priority(score, first, second, turn, proposal_priority)
+        matches = propose_material_pairs(tiles, proposal_neighbors, maximum_proposals, maximum_rotation,
+                                         proposal_priority=proposal_priority)
+        shortlist.extend((score, period, tiles[anchor], tiles[other], turn)
+                         for score, anchor, other, turn in matches)
+        proposals[str(period)] = {"tiles": len(tiles), "proposals": len(matches)}
+        print(f"Material proposals at period {period:.6f}: {len(tiles)} tiles, {len(matches)} pairs", flush=True)
+    records = []
+    def priority(proposal):
+        score, _, first, second, turn = proposal
+        return material_pair_priority(score, first, second, turn, proposal_priority)
 
-        for proposal in sorted(shortlist, key=priority, reverse=True)[:maximum_proposals]:
-            score, period, first, second, turn = proposal
-            grid = np.rot90(second["world"], turn)
-            support = first["support"] & np.rot90(second["support"], turn)
-            filename = f"proposal-{len(records):02d}-support.png"
-            cv2.imwrite(str(output/filename), support.astype(np.uint8)*255)
-            grids = np.asarray([first["world"], grid])
-            records.append({"id": len(records), "train_index": None, "kind": "material_proposal",
-                            "proposal": {"score": score, "priority": priority(proposal), "period": period,
-                                         "planes": [first["plane"], second["plane"]],
-                                         "atlas_texture_errors": [tile.get("texture_error") for tile in (first, second)]},
-                            "world_quads": grids[:, [0, 0, -1, -1], [0, -1, -1, 0]].tolist(),
-                            "support_file": filename})
-    for prediction in predictions:
-        receiver, donors, pair = prediction["receiver"], prediction["donors"], prediction["pair"]
-        if any(not material_disjoint(receiver, previous["receiver"]) for previous in selected):
-            continue
-        support = receiver["support"].copy()
-        world = []
-        for donor, rotation in zip(donors, pair["rotations"]):
-            world.append(np.rot90(donor["world"], rotation, axes=(0, 1)))
-            support &= np.rot90(donor["support"], rotation)
-        filename = f"receiver-{len(selected):02d}-support.png"
+    for proposal in sorted(shortlist, key=priority, reverse=True)[:maximum_proposals]:
+        score, period, first, second, turn = proposal
+        grid = np.rot90(second["world"], turn)
+        support = first["support"] & np.rot90(second["support"], turn)
+        filename = f"proposal-{len(records):02d}-support.png"
         cv2.imwrite(str(output/filename), support.astype(np.uint8)*255)
-        for donor, grid in zip(donors, world):
-            grids = np.asarray([grid, receiver["world"]])
-            records.append({"id": len(records), "train_index": None, "kind": "whole_material_consensus",
-                            "proposal": dict(pair, plane=receiver["plane"], donor_plane=donor["plane"],
-                                             phase=receiver["phase"], period=prediction["period"]),
-                            "world_quads": grids[:, [0, 0, -1, -1], [0, -1, -1, 0]].tolist(),
-                            "support_file": filename})
-        selected.append(prediction)
-        if len(selected) >= maximum_receivers:
-            break
+        grids = np.asarray([first["world"], grid])
+        records.append({"id": len(records), "train_index": None, "kind": "material_proposal",
+                        "proposal": {"score": score, "priority": priority(proposal), "period": period,
+                                     "planes": [first["plane"], second["plane"]],
+                                     "atlas_texture_errors": [tile.get("texture_error") for tile in (first, second)]},
+                        "world_quads": grids[:, [0, 0, -1, -1], [0, -1, -1, 0]].tolist(),
+                        "support_file": filename})
     write_json(output/"surface_matches.json", {
         "verified": records, "diagnostics": diagnostics, "hypotheses": proposals,
-        "protocol": ("Bounded training-atlas descriptor proposals. The full-view audit verifies direction and texture."
-                     if maximum_proposals is not None else
-                     "Training atlas matching with two spatially distinct donors.")})
+        "protocol": "The full-view training audit verifies direction and texture for shortlisted atlas proposals."})
     return {"output": str(output), "periods": periods, "records": len(records)}

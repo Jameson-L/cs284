@@ -62,7 +62,6 @@ class PriorScene:
         self.pipeline, self.manager, self.model = pipeline, pipeline.datamanager, pipeline.model
         self.model.eval()
         self.model.step = step+1
-        self.train = self.manager.cached_train
         self.device = self.model.device
         self.scene = scene
         self.source_run = source_run
@@ -72,6 +71,10 @@ class PriorScene:
         self.config_path = config_path
         for parameter in self.model.parameters():
             parameter.requires_grad_(False)
+
+    @property
+    def train(self):
+        return self.manager.cached_train
 
     def camera(self, index, split="train", scale=1):
         dataset = self.manager.train_dataset if split == "train" else self.manager.eval_dataset
@@ -141,7 +144,6 @@ def audit_observations(output, scene=None, source_run=None, reference=None, size
     valid_samples = np.zeros((n, p, 2, size, size), bool)
     scales = np.zeros((n, p, 2), np.float32)
     coverage = np.zeros_like(scales)
-    normal_errors = np.zeros((n, p, 2, size, size), np.float32)
     planes, extents = [], []
     for pair in world:
         local_planes, local_extents = [], []
@@ -177,8 +179,6 @@ def audit_observations(output, scene=None, source_run=None, reference=None, size
                                              view["alpha"], view["valid"], 0.05,
                                              absolute_tolerance=absolute, plane=plane)
                 _, z = pixel_project(world[pair, side], k, pose)
-                factor = abs((plane["center"]-pose[:3, 3])@plane["normal"])/np.maximum(abs(z), 1e-8)
-                normal_errors[index, pair, side] = (sample_at(view["depth"], xy)-z)*factor
                 visible &= base_support[pair]
                 if visible.any():
                     images[index, pair, side] = sample_at(original, xy)
@@ -210,7 +210,7 @@ def audit_observations(output, scene=None, source_run=None, reference=None, size
         row["global_donor_resolution_advantage"] = best[0]/max(best[1], 1e-8)
         rows.append(row)
     observations = dict(images=images, renders=renders, visible=valid_samples, scales=scales,
-                        coverage=coverage, world=world, base_support=base_support, normal_errors=normal_errors,
+                        coverage=coverage, world=world, base_support=base_support,
                         intrinsics=np.asarray(intrinsics), poses=np.asarray(poses))
     # NPZ members are ordinary NPY arrays. Level 1 keeps sparse arrays compact
     # while shortening the CPU-only part of the audit on the GPU worker.

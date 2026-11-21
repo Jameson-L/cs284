@@ -81,3 +81,19 @@ def test_real_backend_no_match_policy_preserves_baseline_and_never_fits(tmp_path
         assert not result["test_views_evaluated"]
     assert attempts == ["periodic"]
     torch.testing.assert_close(model.gauss_params["means"], original["means"])
+
+
+def test_seed_checkpoint_preserves_parent_and_restored_adam_slots():
+    from gamesplat.ns.continuation import seed_checkpoint
+
+    means = torch.arange(6, dtype=torch.float32).reshape(2, 3)
+    state = {"pipeline": {"_model.gauss_params.means": means},
+             "optimizers": {"means": {"state": {0: {"exp_avg": means.clone(),
+                                                  "exp_avg_sq": means.square(), "step": 30}}}}}
+    seed = torch.full((1, 3), -1.)
+    seed_checkpoint(state, {"means": seed})
+    torch.testing.assert_close(state["pipeline"]["_model.gauss_params.means"], torch.cat((means, seed)))
+    slots = state["optimizers"]["means"]["state"][0]
+    torch.testing.assert_close(slots["exp_avg"], torch.cat((means, torch.zeros_like(seed))))
+    torch.testing.assert_close(slots["exp_avg_sq"], torch.cat((means.square(), torch.zeros_like(seed))))
+    assert slots["step"] == 30

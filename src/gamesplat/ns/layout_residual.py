@@ -58,3 +58,32 @@ def fit_layout_residual(data, original, additions, batches, iterations, seed):
                        "mean_opacity": float(layout.opacity.detach().sigmoid().mean())}
     finally:
         data.model.gauss_params = old
+
+
+def compare_layouts(data, original, donor, receiver, batches, seed):
+    """Compare equal-capacity additions on training views held out of each local fit."""
+    folds = [[], []]
+    for i, batch in enumerate(batches):
+        folds[i//3 % 2].append(batch)
+
+    @torch.no_grad()
+    def errors(values, views):
+        old = data.model.gauss_params
+        data.model.gauss_params = torch.nn.ParameterDict({
+            field: torch.nn.Parameter(value, requires_grad=False) for field, value in values.items()
+        })
+        try:
+            return [float(((data.model.get_outputs(row["camera"])["rgb"] - row["image"]).square()
+                           * row["roi"]).sum()) for row in views]
+        finally:
+            data.model.gauss_params = old
+
+    stock, guided, control = [], [], []
+    for train, reserve in (folds, folds[::-1]):
+        stock.extend(errors(original, reserve))
+        for additions, scores in ((donor, guided), (receiver, control)):
+            values, _ = fit_layout_residual(data, original, additions, train, 180, seed)
+            scores.extend(errors(values, reserve))
+    pooled = 1 - sum(guided) / max(min(sum(stock), sum(control)), 1e-12)
+    delta = 10*np.log10(np.maximum(control, 1e-10) / np.maximum(guided, 1e-10))
+    return pooled, float(delta.mean())

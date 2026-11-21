@@ -1,21 +1,21 @@
 """Joint repeated-patch fitting with a matched independent-template control."""
 
 import json
-from pathlib import Path
 
 import cv2
 import numpy as np
 import torch
 
-from gamesplat.config import TEXTURE_METHODS, TextureConfig
+from gamesplat.config import UNION_ABLATIONS, UNION_METHODS
 from gamesplat.gaussian_ply import export_gaussian_ply
 from gamesplat.io import write_json
 from gamesplat.ns.donor_layout import patch_frame, transfer_layout
-from gamesplat.ns.texture_prior import PriorScene, artifact_scene, crop_camera
-from gamesplat.shared_template import SH_C0, InstancedGaussianParameters, rotation_quaternion
+from gamesplat.ns.texture_prior import artifact_scene, crop_camera
+from gamesplat.shared_template import (
+    SH_C0, InstancedGaussianParameters, canonical_gaussians, rotation_quaternion,
+)
 from gamesplat.texture import NoTextureCandidates
 from gamesplat.texture_prior import (
-    build_prior_candidates,
     model_error_confidence,
     pixel_intersect,
     pixel_project,
@@ -25,19 +25,11 @@ from gamesplat.texture_prior import (
 )
 
 
-def eligible_template_groups(data, original, observations, ownership_root, minimum_ownership=.95,
-                             settings=None, candidates=None):
-    """Select a source and receiver using exclusively saved training evidence."""
-    ownership_root = Path(ownership_root)
+def eligible_template_groups(data, original, ownership_root, cfg, candidates):
+    """Select a source and receiver using saved training evidence."""
     report = json.loads((ownership_root/"ownership_report.json").read_text())
     ownership = np.load(ownership_root/"ownership.npz")
-    cfg = settings or TextureConfig()
-    if candidates is None:
-        candidates, _ = build_prior_candidates(
-            observations, whole_chart=True, fuse_views=True,
-            equal_resolution_consensus=cfg.equal_resolution_consensus,
-            detail_donor_ratio=cfg.detail_donor_ratio,
-        )
+    minimum_ownership = cfg.minimum_ownership
     by_pair = {(c["metadata"]["pair"], c["metadata"]["receiving_side"]): c for c in candidates}
     ranked = []
     for row in report["charts"]:
@@ -181,8 +173,7 @@ def receiver_only_initialization(data, original, observations, candidate, worlds
     return parameters, np.concatenate([original_uv, uv])
 
 
-def receiver_appearance_on_donor_basis(data, original, options, candidate, world, group, phase_shift=None,
-                                       *, retain_dc=False):
+def receiver_appearance_on_donor_basis(data, original, options, candidate, world, group, phase_shift=None):
     """Place the donor's spatial basis with receiver-side appearance terms."""
     params = InstancedGaussianParameters(original, **options, shared=False).to(data.device)
     start = len(options["retained"])+group["source_count"]
@@ -194,14 +185,47 @@ def receiver_appearance_on_donor_basis(data, original, options, candidate, world
         movement = (shifted-uv)[:, :1]*u+(shifted-uv)[:, 1:]*v
         values["means"] += torch.as_tensor(movement, device=data.device, dtype=values["means"].dtype)
         uv = shifted
-    if not retain_dc:
-        rgb = sample_at(candidate["receiver"], uv*(candidate["receiver"].shape[0]-1))
-        values["features_dc"] = torch.as_tensor((rgb-.5)/SH_C0, device=data.device,
-                                                dtype=original["means"].dtype)
+    rgb = sample_at(candidate["receiver"], uv*(candidate["receiver"].shape[0]-1))
+    values["features_dc"] = torch.as_tensor((rgb-.5)/SH_C0, device=data.device,
+                                            dtype=original["means"].dtype)
     receiver_ids = torch.as_tensor(group["receiver_indices"], device=data.device)
     nearest = torch.cdist(values["means"], original["means"][receiver_ids]).argmin(-1)
     values["features_rest"] = original["features_rest"][receiver_ids[nearest]].clone()
     return values, uv
+
+
+def union_initialization(original, options, world, group, *, donor_only=False):
+    """Pool both instances in donor coordinates or split donor splats at equal count."""
+    donor_ids = options["source"]
+    receiver_count = group["receiver_count"]
+    if donor_only:
+        order = original["opacities"][donor_ids].flatten().argsort(descending=True, stable=True)
+        additional = torch.arange(receiver_count, device=donor_ids.device) % len(order)
+        ids = torch.cat((torch.arange(len(order), device=donor_ids.device), order[additional]))
+        template = {name: value[donor_ids[ids]] for name, value in original.items()}
+        duplicates = torch.bincount(ids, minlength=len(order))[ids, None]
+        # Split peak opacity among the colocated copies.
+        log_transmittance = -torch.nn.functional.softplus(template["opacities"]) / duplicates
+        split = (-torch.expm1(log_transmittance)).clamp(1e-7, 1 - 1e-7).logit()
+        template["opacities"] = torch.where(duplicates > 1, split, template["opacities"])
+    else:
+        means = original["means"]
+        receiver_ids = torch.as_tensor(group["receiver_indices"], device=means.device)
+        receiver = {name: value[receiver_ids] for name, value in original.items()}
+        rotation = options["rotations"][1]
+        quaternion = rotation_quaternion(means.new_tensor(cv2.Rodrigues(rotation)[0].ravel()))
+        canonical_receiver = canonical_gaussians(
+            receiver, means.new_tensor(rotation), means.new_tensor(options["translations"][1]),
+            means.new_tensor(options["scales"][1]), quaternion,
+            means.new_tensor(options["gains"][1]),
+        )
+        template = {
+            name: torch.cat((value[donor_ids], canonical_receiver[name]))
+            for name, value in original.items()
+        }
+    origin, u, v, _, _ = patch_frame(world)
+    uv = (template["means"].cpu().numpy() - origin) @ np.linalg.pinv(np.stack((u, v)))
+    return template, {**options, "uv": uv}
 
 
 def residual_frequency_bands(observations, candidate):
@@ -229,93 +253,6 @@ def residual_frequency_bands(observations, candidate):
     # The sampling band already covers frequencies missing from the view.
     error_band *= 1-candidate["band"]
     return {"sampling": candidate["band"], "reconstruction": error_band}
-
-
-def fit_donor_detail_residual(data, original, observations, candidate, group, batches, *, bands=None):
-    """Calibrate a frequency-gated donor color correction on the existing splats."""
-    model = data.model
-    metadata = candidate["metadata"]
-    location = metadata["receiver_view"], metadata["pair"], metadata["receiving_side"]
-    n = candidate["target"].shape[0]
-    reference = cv2.resize(observations["renders"][location], (n, n), interpolation=cv2.INTER_AREA)
-    support = candidate["canonical_support"]
-    # Extend the receiver render with the aligned donor outside verified support
-    # so missing data cannot create a step edge in the Fourier residual.
-    difference = (candidate["target"]-reference)*support[..., None]
-    window = np.outer(np.hanning(n), np.hanning(n))
-    spectrum = np.fft.fft2(difference*window[..., None], axes=(0, 1))
-    ids = torch.as_tensor(group["receiver_indices"], device=data.device)
-    origin, u, v, _, _ = patch_frame(candidate["world"])
-    uv = (original["means"][ids].cpu().numpy()-origin)@np.linalg.pinv(np.stack([u, v], -1)).T
-    u_weight, v_weight = np.clip(uv, 0., 1.).T
-    basis = np.stack([(1-u_weight)*(1-v_weight), u_weight*(1-v_weight),
-                      (1-u_weight)*v_weight, u_weight*v_weight])
-    basis = torch.as_tensor(basis, device=data.device, dtype=original["features_dc"].dtype)[..., None]
-    bands = {"sampling": candidate["band"]} if bands is None else bands
-    changes = []
-    for band in bands.values():
-        detail = np.fft.ifft2(spectrum*band[..., None], axes=(0, 1)).real.astype(np.float32)
-        detail *= window[..., None]
-        correction = sample_at(detail, uv*(n-1)).clip(-.03, .03)/SH_C0
-        changes.append(basis*basis.new_tensor(correction))
-    changes = torch.cat(changes)
-
-    def parameters(delta):
-        dc = original["features_dc"].clone()
-        dc[ids] += delta
-        return {**original, "features_dc": dc}
-
-    def load(values):
-        model.gauss_params = torch.nn.ParameterDict({
-            name: torch.nn.Parameter(value, requires_grad=False) for name, value in values.items()
-        })
-
-    # With geometry and opacity fixed, compositing is linear in DC up to
-    # clipping. Measure each low-dimensional spatial basis response directly.
-    units = [parameters(delta) for delta in changes]
-    original_parameters = model.gauss_params
-    receiver_batches = [batch for batch in batches if batch["instance"] == 1]
-    grams, projections, counts = [], [], []
-    with torch.no_grad():
-        for batch in receiver_batches:
-            load(original)
-            baseline = model.get_outputs(batch["camera"])["rgb"]
-            responses = []
-            for unit in units:
-                load(unit)
-                response = model.get_outputs(batch["camera"])["rgb"]-baseline
-                responses.append(response*batch["valid"].sqrt())
-            response = torch.stack(responses).flatten(1, 2).permute(2, 0, 1)
-            error = ((batch["image"]-baseline)*batch["valid"].sqrt()).reshape(-1, 3).T
-            grams.append((response@response.transpose(-1, -2)).cpu().numpy())
-            projections.append((response@error[..., None])[..., 0].cpu().numpy())
-            counts.append(float(batch["valid"].sum()))
-    model.gauss_params = original_parameters
-    grams, projections = np.stack(grams), np.stack(projections)
-
-    def solve(gram, rhs):
-        gain = np.zeros_like(rhs)
-        diagonal = np.diagonal(gram, axis1=-2, axis2=-1)
-        regularization = .05*diagonal.mean(axis=-1) + 1e-12
-        for _ in range(40):
-            for i in range(gain.shape[-1]):
-                gradient = rhs[:, i]-(gram[:, i]*gain).sum(-1)
-                gain[:, i] = np.clip((gradient+diagonal[:, i]*gain[:, i]) /
-                                     (diagonal[:, i]+regularization), 0., 1.)
-        return gain
-
-    cross_view_gain = 0.
-    if len(grams) >= 4:
-        for fold in (np.arange(len(grams)) % 2 == 0, np.arange(len(grams)) % 2 == 1):
-            gain = solve(grams[~fold].sum(0), projections[~fold].sum(0))
-            cross_view_gain += (2*np.sum(projections[fold]*gain)
-                                - np.einsum("ci,vcij,cj->", gain, grams[fold], gain))
-    cross_view_gain /= 3*max(sum(counts), 1.)
-    gain = solve(grams.sum(0), projections.sum(0)) if cross_view_gain > 0 else np.zeros_like(projections[0])
-    delta = (changes*changes.new_tensor(gain.T)[:, None, :]).sum(0)
-    evidence_gains = dict(zip(bands, gain.T.reshape(-1, 4, 3).tolist()))
-    return parameters(delta), {"channel_gain_by_evidence": evidence_gains, "training_crops": len(receiver_batches),
-                               "training_cross_view_mse_reduction": float(cross_view_gain)}
 
 
 def template_training_crops(data, observations, candidate, worlds, group, local_depth_tolerance,
@@ -360,188 +297,108 @@ def template_training_crops(data, observations, candidate, worlds, group, local_
     return batches
 
 
-def run_shared_template(output, audit=None, ownership=None,
-                        iterations=1000, warmup=150, native=True, minimum_ownership=.95, seed=46,
-                        decay=False, appearance_ablation=False, receiver_only_control=False,
-                        control_only=False, donor_geometry_control=False, color_only_sharing=False,
-                        phase_shift_control=False, *, data=None, audit_path=None, ownership_path=None,
-                        methods=None, settings=None, observations=None, candidates=None):
-    cfg = settings or TextureConfig()
-    if settings is not None:
-        cfg.validate()
-        iterations, warmup, seed = cfg.iterations, cfg.warmup, cfg.seed
-        decay, minimum_ownership = cfg.decay, cfg.minimum_ownership
-    output = Path(output)
-    if output.exists():
-        raise FileExistsError(output)
-    if not 200 <= iterations <= 3000 or not 0 <= warmup < iterations:
-        raise ValueError("Bounded matched-template experiment requires 200–3000 iterations")
+def run_shared_template(output, data, audit_path, ownership_path, cfg, observations, candidates):
+    """Fit configured texture methods using the selected training observations."""
     output.mkdir(parents=True)
-    if audit_path is None and audit is None:
-        raise ValueError("run_shared_template requires audit_path or audit")
-    if ownership_path is None and ownership is None:
-        raise ValueError("run_shared_template requires ownership_path or ownership")
-    audit_root = Path(audit_path) if audit_path is not None else Path("/data/texture_prior")/audit
-    ownership_root = Path(ownership_path) if ownership_path is not None else Path("/data/texture_prior")/ownership
-    if observations is None:
-        with np.load(audit_root/"observations.npz") as archive:
-            observations = {key: archive[key] for key in ("images", "renders", "visible", "world",
-                                                           "intrinsics", "poses", "base_support")}
-    scene, source_run = artifact_scene(json.loads((audit_root/"audit.json").read_text()))
-    ownership_report = json.loads((ownership_root/"ownership_report.json").read_text())
-    if artifact_scene(ownership_report) != (scene, source_run) or ownership_report["audit"] != audit:
+    iterations, warmup, seed = cfg.iterations, cfg.warmup, cfg.seed
+    methods = [cfg.method, *cfg.compare_methods]
+    union_requested = set(methods).intersection(UNION_ABLATIONS)
+    scene, source_run = artifact_scene(json.loads((audit_path/"audit.json").read_text()))
+    ownership_report = json.loads((ownership_path/"ownership_report.json").read_text())
+    if artifact_scene(ownership_report) != (scene, source_run) or ownership_report["audit"] != audit_path.name:
         raise ValueError("Ownership audit belongs to a different scene, checkpoint or observation audit")
-    data = data if data is not None else PriorScene(scene, source_run)
     if (data.scene, data.source_run) != (scene, source_run):
         raise ValueError("Observation audit belongs to a different scene or checkpoint")
     model = data.model
     original = {k: v.detach().clone() for k, v in model.gauss_params.items()}
-    selections = eligible_template_groups(data, original, observations, ownership_root,
-                                          minimum_ownership, cfg, candidates)
+    selections = eligible_template_groups(data, original, ownership_path, cfg, candidates)
     chosen = None
-    residual_scores = []
-    use_residual = methods is not None and "donor_detail_residual" in methods
+    scores = []
     projected_methods = {"donor_projected_fit", "receiver_color_fit", "donor_projected_delta"}
-    native_methods = {"donor_native_fit", "receiver_native_fit"}
-    layout_methods = {"donor_layout_residual", "shifted_layout_residual", "receiver_layout_residual",
-                      "donor_material_residual"}
-    use_projected = bool(projected_methods.intersection(methods or ()))
-    use_delta = methods is not None and "donor_projected_delta" in methods
-    use_native = bool(native_methods.intersection(methods or ()))
+    layout_methods = {"donor_layout_residual", "shifted_layout_residual", "receiver_layout_residual"}
+    use_projected = bool(projected_methods.intersection(methods))
+    use_delta = "donor_projected_delta" in methods
     if use_projected:
         from gamesplat.ns.projected_texture import bake_color_delta, color_fit, screen_projected_colors
-    if use_native:
-        from gamesplat.ns.native_texels import screen_native_texels
-        from gamesplat.ns.projected_texture import fit_native_guides, screen_native_guides, surface_bake_basis
+    if cfg.layout_fit_screen:
+        from gamesplat.ns.layout_residual import compare_layouts
 
     best_score = float("-inf")
-    native_basis = None
     for candidate, worlds, options, group in selections:
+        if union_requested and group["source_count"] + group["receiver_count"] > cfg.maximum_template_gaussians:
+            continue
         try:
-            batches = template_training_crops(data, observations, candidate, worlds, group, cfg.local_depth_tolerance)
+            batches = template_training_crops(
+                data, observations, candidate, worlds, group, cfg.local_depth_tolerance,
+                minimum_chart_coverage=.5 if cfg.layout_fit_screen else .7,
+            )
         except NoTextureCandidates:
             continue
-        if not (use_residual or use_projected or use_native):
+        if cfg.layout_fit_screen:
+            n = group["source_count"]
+            receiver_batches = [batch for batch in batches if batch["instance"] == 1]
+            if n < 1.6*group["receiver_count"] or len(receiver_batches) < 10:
+                continue
+            donor, _ = receiver_appearance_on_donor_basis(data, original, options, candidate, worlds[1], group)
+            receiver, _ = receiver_only_initialization(
+                data, original, observations, candidate, worlds, group, additions_count=n,
+            )
+            gain, mean_db = compare_layouts(
+                data, original, donor, {key: value[-n:] for key, value in receiver.items()},
+                receiver_batches, seed,
+            )
+            scores.append({"pair": group["pair"], "pooled_gain": gain, "mean_gain_db": mean_db})
+            if gain > 0 and mean_db > 0 and gain > best_score:
+                best_score = gain
+                chosen = (candidate, worlds, options, group, batches, None)
+            continue
+        if not use_projected:
             chosen = (candidate, worlds, options, group, batches, None)
             break
-        if use_native:
-            if cfg.native_texture_model == "native_texels":
-                fit = screen_native_texels(observations, candidate, batches)
-            else:
-                fit = screen_native_guides(observations, candidate, batches, cfg.native_texture_model)
-            if fit is None:
-                continue
-            metrics = fit[1]
-            basis = None
-            if cfg.native_bake_basis == "surface":
-                basis = surface_bake_basis(original, worlds[1], group["receiver_indices"],
-                                           fit[0]["receiver"], observations["poses"])
-                if basis is None:
-                    continue
-            score = metrics["shared"]["error_reduction"]-max(
-                metrics["receiver"]["error_reduction"], metrics["raw_receiver_error_reduction"],
-            )
-        elif use_projected:
-            bands = residual_frequency_bands(observations, candidate)
-            fit = screen_projected_colors(data, original, candidate, group, observations, batches, bands, seed,
-                                          delta=use_delta)
-            if fit is None:
-                continue
-            metrics = fit[2]
-            if use_delta:
-                score = metrics["delta_roi_baseline_cross_view_mse"]-metrics["delta_roi_cross_view_mse"]
-            else:
-                score = (min(metrics["baseline_cross_view_mse"], metrics["control_cross_view_mse"])
-                         - metrics["donor_cross_view_mse"])
-        else:
-            bands = residual_frequency_bands(observations, candidate)
-            fit = fit_donor_detail_residual(data, original, observations, candidate, group, batches, bands=bands)
-            metrics = fit[1]
-            score = metrics["training_cross_view_mse_reduction"]
-        residual_scores.append({"pair": group["pair"], **metrics})
+        bands = residual_frequency_bands(observations, candidate)
+        fit = screen_projected_colors(data, original, candidate, group, observations, batches, bands, seed,
+                                      delta=use_delta)
+        if fit is None:
+            continue
+        metrics = fit[2]
+        score = (metrics["delta_roi_baseline_cross_view_mse"]-metrics["delta_roi_cross_view_mse"]
+                 if use_delta else min(metrics["baseline_cross_view_mse"], metrics["control_cross_view_mse"])
+                 - metrics["donor_cross_view_mse"])
+        scores.append({"pair": group["pair"], **metrics})
         if score > best_score:
             best_score = score
             chosen = (candidate, worlds, options, group, batches, fit)
-            if use_native:
-                native_basis = basis
     if chosen is None:
-        raise NoTextureCandidates("No training-verified repeated group has a reliable common template")
-    candidate, worlds, options, group, batches, selected_fit = chosen
-    if use_projected or use_residual or use_native:
-        name = ("native_candidates.json" if use_native else
-                "projected_candidates.json" if use_projected else "residual_candidates.json")
-        write_json(output/name, residual_scores)
-    projected_fit = selected_fit
-    if use_native and use_projected:
-        bands = residual_frequency_bands(observations, candidate)
-        projected_fit = screen_projected_colors(data, original, candidate, group, observations, batches, bands, seed,
-                                                delta=use_delta)
-        if projected_fit is None:
-            raise NoTextureCandidates("Selected native chart does not support a projected fit")
+        raise NoTextureCandidates("No training-verified repeated group supports the selected fit")
+    candidate, worlds, options, group, batches, projected_fit = chosen
+    if use_projected or cfg.layout_fit_screen:
+        write_json(output/"fit_selection.json", scores)
     if use_delta:
         scores = projected_fit[2]
         if scores["delta_roi_cross_view_mse"] >= scores["delta_roi_baseline_cross_view_mse"]:
             raise NoTextureCandidates("Donor color correction did not improve withheld training views")
     write_json(output/"group.json", group)
     np.savez_compressed(output/"receiving_charts.npz", world=np.asarray([worlds[1]]))
-    print(f"Shared template group: {group['source_count']} canonical splats, "
-          f"{len(batches)} observed crops, {group['exported_gaussians']} exported splats", flush=True)
+    print(f"Template group: {group['source_count']} donor and {group['receiver_count']} receiver splats, "
+          f"{len(batches)} training crops", flush=True)
 
     rng = np.random.default_rng(seed)
     schedule = []
     while len(schedule) < iterations:
         schedule.extend(rng.permutation(len(batches)).tolist())
     schedule = schedule[:iterations]
-    results, initial_values = {}, None
-    own_initialization = (receiver_only_initialization(data, original, observations, candidate, worlds, group)
-                          if receiver_only_control or (methods and "receiver_only_template" in methods) else None)
-    geometry_initialization = (receiver_appearance_on_donor_basis(data, original, options, candidate, worlds[1], group)
-                               if donor_geometry_control or (methods and "donor_basis_self_color" in methods) else None)
-    shifted_initialization = (receiver_appearance_on_donor_basis(data, original, options, candidate, worlds[1], group,
-                                                               phase_shift=[.37, .41])
-                              if phase_shift_control or (methods and "phase_shifted_basis_self_color" in methods)
-                              else None)
-    modes = [("independent_template", False, False), ("shared_template", True, False)]
-    if appearance_ablation:
-        modes.append(("shared_material", True, True))
-    if color_only_sharing:
-        modes.append(("shared_color", True, True))
-    if receiver_only_control:
-        modes.append(("receiver_only_template", False, False))
-    if donor_geometry_control:
-        modes.append(("donor_basis_self_color", False, False))
-    if phase_shift_control:
-        modes.append(("phase_shifted_basis_self_color", False, False))
-    if control_only:
-        if not (receiver_only_control or donor_geometry_control or color_only_sharing or phase_shift_control):
-            raise ValueError("Control-only run requires an explicit control")
-        modes = [m for m in modes if m[0] in ("receiver_only_template", "donor_basis_self_color", "shared_color",
-                                             "phase_shifted_basis_self_color")]
-    if methods is not None:
-        supported = {*TEXTURE_METHODS, "receiver_only_template", "phase_shifted_basis_self_color"}
-        if not methods or len(set(methods)) != len(methods) or any(m not in supported for m in methods):
-            raise ValueError("Specify distinct supported texture methods")
-        modes = [(m, m in {"shared_template", "shared_material", "shared_color"},
-                  m in {"shared_material", "shared_color"}) for m in methods]
+    results, initial_values = {}, {}
+    initializations = {}
+    if union_requested.intersection(UNION_METHODS):
+        initializations["union"] = union_initialization(original, options, worlds[0], group)
+    if "matched_donor_template" in union_requested:
+        initializations["matched_donor"] = union_initialization(
+            original, options, worlds[0], group, donor_only=True,
+        )
     projected_bakes = {}
-    for label, shared, independent_harmonics in modes:
-        if label == "donor_detail_residual" or label in projected_methods | native_methods | layout_methods:
-            if label == "donor_detail_residual":
-                if use_projected or use_native:
-                    bands = residual_frequency_bands(observations, candidate)
-                    baked, metrics = fit_donor_detail_residual(
-                        data, original, observations, candidate, group, batches, bands=bands,
-                    )
-                else:
-                    baked, metrics = selected_fit
-            elif label in native_methods:
-                guides, metrics = selected_fit
-                mode = "shared" if label == "donor_native_fit" else "receiver"
-                weights = metrics[mode]["weights"]
-                baked, bake_stats = fit_native_guides(data, original, group["receiver_indices"],
-                                                     guides[mode], weights, iterations, seed, basis=native_basis)
-                metrics = {**metrics, **bake_stats, "applied_weights": weights}
-            elif label in layout_methods:
+    for label in methods:
+        if label in projected_methods | layout_methods:
+            if label in layout_methods:
                 from gamesplat.ns.layout_residual import fit_layout_residual
 
                 if label == "receiver_layout_residual":
@@ -552,8 +409,7 @@ def run_shared_template(output, audit=None, ownership=None,
                 else:
                     phase = [.37, .41] if label == "shifted_layout_residual" else None
                     addition, _ = receiver_appearance_on_donor_basis(data, original, options, candidate, worlds[1],
-                                                                    group, phase_shift=phase,
-                                                                    retain_dc=label == "donor_material_residual")
+                                                                    group, phase_shift=phase)
                 receiver_batches = [batch for batch in batches if batch["instance"] == 1]
                 baked, metrics = fit_layout_residual(data, original, addition, receiver_batches, iterations, seed)
             else:
@@ -587,7 +443,18 @@ def run_shared_template(output, audit=None, ownership=None,
                 name: torch.nn.Parameter(value, requires_grad=False) for name, value in original.items()
             })
             continue
-        params = InstancedGaussianParameters(original, **options, shared=shared,
+        initialization = "donor"
+        if label in UNION_METHODS:
+            initialization = "union"
+        elif label == "matched_donor_template":
+            initialization = "matched_donor"
+        template, instance_options = initializations.get(initialization, (None, options))
+        shared = label not in {"independent_template", "independent_union"}
+        independent_harmonics = label in {
+            "shared_material", "shared_color", "shared_union", "matched_donor_template",
+        }
+        params = InstancedGaussianParameters(original, **instance_options, shared=shared,
+                         canonical_template=template,
                          independent_harmonics=independent_harmonics,
                          independent_geometry=label == "shared_color",
                          translation_limit=cfg.pose_translation_limit, angle_limit=cfg.pose_rotation_limit,
@@ -597,21 +464,15 @@ def run_shared_template(output, audit=None, ownership=None,
                          geometry_regularization=cfg.geometry_regularization,
                          color_regularization=cfg.color_regularization,
                          lighting_regularization=cfg.lighting_regularization).to(data.device)
-        if label == "receiver_only_template":
-            params.set_independent_instance(1, *own_initialization)
-        elif label == "donor_basis_self_color":
-            params.set_independent_instance(1, *geometry_initialization)
-        elif label == "phase_shifted_basis_self_color":
-            params.set_independent_instance(1, *shifted_initialization)
         model.gauss_params = params
-        materialized = params.materialize()
-        if label in ("receiver_only_template", "donor_basis_self_color", "phase_shifted_basis_self_color"):
-            pass
-        elif initial_values is None:
-            initial_values = materialized
+        retained_count = len(options["retained"])
+        if initialization not in initial_values:
+            initial_values[initialization] = {
+                key: value[retained_count:].detach().clone() for key, value in params.items()
+            }
         else:
-            for key in original:
-                if not torch.equal(initial_values[key], materialized[key]):
+            for key, value in params.items():
+                if not torch.equal(initial_values[initialization][key], value[retained_count:]):
                     raise ValueError("Shared and independent arms must start with identical rendered parameters")
         optimizer = torch.optim.Adam([
             {"params": [params.colors], "lr": 0., "target_lr": cfg.color_lr},
@@ -627,7 +488,7 @@ def run_shared_template(output, audit=None, ownership=None,
             for opt in optimizer.param_groups:
                 if "target_lr" in opt and step < warmup:
                     opt["lr"] = 0.
-                elif decay:
+                elif cfg.decay:
                     progress = max(0., (step-warmup)/max(iterations-warmup-1, 1))
                     factor = cfg.final_lr_factor+(1-cfg.final_lr_factor)*.5*(1+np.cos(np.pi*progress))
                     ramp = min(1., (step-warmup+1)/max(cfg.unfreeze_ramp, 1)) if "target_lr" in opt else 1.
@@ -653,12 +514,9 @@ def run_shared_template(output, audit=None, ownership=None,
                 print(f"{label}: {row}", flush=True)
             optimizer.step()
         baked = params.materialize()
-        retained_count = len(options["retained"])
         for key in original:
             if not torch.equal(baked[key][:retained_count], original[key][options["retained"]]):
                 raise ValueError("Joint template changed frozen background parameters")
-        torch.save({name: p.detach().cpu() for name, p in params.named_parameters()},
-                   output/f"{label}-trainables.pt")
         # Verify the parameterized model and a plain standard-parameter model
         # render identically before exporting any PLY.
         with torch.no_grad():
@@ -671,9 +529,9 @@ def run_shared_template(output, audit=None, ownership=None,
         if bake_error > 1e-6:
             raise ValueError("Materialized parameters differ from the shared-template renderer")
         export_gaussian_ply(model, output/f"{label}.ply", filter_opacity=False)
-        np.savez_compressed(output/f"{label}-parameters.npz", **{k: v.cpu().numpy() for k, v in baked.items()})
         results[label] = {"bake_max_rgb_error": bake_error, "exported_gaussians": len(baked["means"]),
                           "background_unchanged": True,
+                          "template_initialization": initialization, "splats_per_instance": params.count,
                           "shared_geometry": shared and label != "shared_color", "shared_dc": shared,
                           "shared_higher_order_sh": shared and not independent_harmonics,
                           "instance_rotations": params._pose()[0].detach().cpu().tolist(),
@@ -682,22 +540,15 @@ def run_shared_template(output, audit=None, ownership=None,
     write_json(output/"prior_report.json", {
         "scene": scene, "source_run": source_run,
         "source_run_dir": str(data.run_dir), "dataset": str(data.dataset_path),
-        "audit": audit, "group": group, "iterations": iterations, "warmup": warmup,
-        "seed": seed,
-        "decay": decay, "appearance_ablation": appearance_ablation,
-        "receiver_only_control": receiver_only_control, "control_only": control_only,
-        "donor_geometry_control": donor_geometry_control,
-        "color_only_sharing": color_only_sharing,
-        "phase_shift_control": phase_shift_control,
+        "group": group, "iterations": iterations, "warmup": warmup, "seed": seed,
         "results": results, "local_depth_tolerance": cfg.local_depth_tolerance,
         "candidates": [candidate["metadata"]], "training_crops": len(batches),
         "protocol": ("Fitted on original training photographs and reprojected training-view texture guides. "
                      "Matched color fits use the same basis and schedule. Exports use standard PLY parameters."
-                     if use_native or use_projected or use_residual else
+                     if use_projected else
                      "Aligned, phase-shifted, and receiver-only overlays use the same primitive count and schedule. "
                      "Training photographs supervise their opacity and color. Exports use standard PLY parameters."
-                     if layout_methods.intersection(methods or ()) else
-                     "Joint shared and independent templates use identical initialization, count and schedule. "
-                     "Receiver-only and donor-basis/self-color controls change initialization at matched count. "
+                     if layout_methods.intersection(methods) else
+                     "Shared and independent copies of each template use the same initialization and schedule. "
                      "Fits use training photographs. Exports use standard PLY parameters.")})
     return {"output": str(output), "results": results}

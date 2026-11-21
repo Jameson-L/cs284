@@ -309,7 +309,7 @@ def build_prior_candidates(observations, minimum_square=24, chart_size=64, maxim
                             fuse_views=False, alignment_mode="translation", whole_chart=False,
                             require_donor_consensus=False, minimum_donor_correlation=.85,
                             weight_donor_coherence=False, confidence_mode="visibility",
-                            equal_resolution_consensus=False, detail_donor_ratio=1.5):
+                            detail_donor_ratio=1.5):
     """Pure CPU, training-only preparation of globally confidence-gated priors."""
     images, visible = observations["images"], observations["visible"]
     world = observations["world"]
@@ -356,8 +356,7 @@ def build_prior_candidates(observations, minimum_square=24, chart_size=64, maxim
             diagnostics.append({"pair": pair, "rejected": "no_well_visible_training_views"})
             continue
         resolutions = [float(np.linalg.svd(matrices[s][best[s]], compute_uv=False)[-1]) for s in range(2)]
-        if (confidence_mode == "visibility" and not equal_resolution_consensus
-                and max(resolutions) < detail_donor_ratio*min(resolutions)):
+        if confidence_mode == "visibility" and max(resolutions) < detail_donor_ratio*min(resolutions):
             diagnostics.append({"pair": pair, "rejected": "no_global_donor_resolution_advantage",
                                 "side_resolutions": resolutions})
             continue
@@ -383,13 +382,9 @@ def build_prior_candidates(observations, minimum_square=24, chart_size=64, maxim
             info = float(band.mean())
             evidence_mode = "detail_transfer"
             if info < .005:
-                if not equal_resolution_consensus:
-                    diagnostics.append({"pair": pair, "tile": tile, "receiving_side": receiving,
-                                        "rejected": "no_global_donor_frequency_advantage", "band_fraction": info})
-                    continue
-                band = np.minimum(donation, confidence[receiving]).astype(np.float32)
-                info = float(band.mean())
-                evidence_mode = "equal_resolution_consensus"
+                diagnostics.append({"pair": pair, "tile": tile, "receiving_side": receiving,
+                                    "rejected": "no_global_donor_frequency_advantage", "band_fraction": info})
+                continue
             receiver = fused[receiving].copy()
             donated = fused[donor]
             common_sigma = max(.5, .5/max(min(r_scale, d_scale), .1))
@@ -422,11 +417,7 @@ def build_prior_candidates(observations, minimum_square=24, chart_size=64, maxim
                         if d_scale >= detail_donor_ratio*r_scale else np.zeros_like(donation)).astype(np.float32)
                 info = float(band.mean())
                 if info < .005:
-                    if not equal_resolution_consensus:
-                        continue
-                    band = np.minimum(donation, confidence[receiving]).astype(np.float32)
-                    info = float(band.mean())
-                    evidence_mode = "equal_resolution_consensus"
+                    continue
             low_r = masked_blur(receiver, receiver_mask, 6)
             low_d = masked_blur(donated, source_support, 6)
             gain = np.clip(low_r/np.maximum(low_d, .03), .4, 2.5)

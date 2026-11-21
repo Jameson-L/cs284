@@ -1,0 +1,4 @@
+texture:
+  method: donor_replacement
+  repeat_maximum_frames: 700
+  repeat_continuation_steps: 2000

@@ -86,3 +86,27 @@ def test_texture_failure_is_recorded_without_activating_partial_model(tmp_path, 
     assert not (run / "texture.json").exists()
     report = json.loads((run / "texture" / "shared_material" / "report.json").read_text())
     assert report["status"] == "failed"
+
+
+def test_repeat_presets_load_without_experimental_methods():
+    from gamesplat.config import REPEAT_METHODS, load_config
+
+    root = Path(__file__).resolve().parents[1]
+    for method in REPEAT_METHODS:
+        path = root / "configs" / f"texture-{method.replace('_', '-')}.yaml"
+        config = load_config(path)
+        assert config.texture.method == method
+        assert config.texture.repeat_continuation_steps > 0
+    assert load_config(root / "configs" / "texture-donor-initialization.yaml").texture.repeat_warmup_steps == 2000
+
+
+def test_repeat_methods_dispatch_through_texture_stage(tmp_path, monkeypatch):
+    from gamesplat.ns import texture_refine
+
+    run = source_run(tmp_path)
+    output = tmp_path / "result"
+    cfg = config_from_dict({"texture": {"method": "donor_initialization"}})
+    expected = {"status": "skipped"}
+    backend = SimpleNamespace(refine_rgb_texture=lambda *args: expected)
+    monkeypatch.setitem(sys.modules, "gamesplat.ns.rgb_repeat", backend)
+    assert texture_refine.refine_texture(run, output, cfg.texture) == expected

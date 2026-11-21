@@ -81,7 +81,7 @@ def contribution_ownership(data, world, original, maximum_views=4, *, eligible_v
 
 
 def audit_primitive_ownership(output, audit=None, *, audit_path=None, data=None,
-                              maximum_views=4, equal_resolution_consensus=False, detail_donor_ratio=1.5,
+                              maximum_views=4, detail_donor_ratio=1.5,
                               observations=None, candidates=None, maximum_candidates=None, maximum_rotation=15,
                               evidence_priority=None):
     output = Path(output)
@@ -99,13 +99,10 @@ def audit_primitive_ownership(output, audit=None, *, audit_path=None, data=None,
     if candidates is None:
         candidates, _ = build_prior_candidates(
             observations, whole_chart=True, fuse_views=True,
-            equal_resolution_consensus=equal_resolution_consensus,
             detail_donor_ratio=detail_donor_ratio,
         )
     groups = {}
     for candidate in candidates:
-        if equal_resolution_consensus and candidate["metadata"]["receiving_side"] != 1:
-            continue
         world = candidate["world"]
         key = np.round(world[[0, 0, -1, -1], [0, -1, -1, 0]], 6).tobytes()
         groups.setdefault(key, []).append(candidate)

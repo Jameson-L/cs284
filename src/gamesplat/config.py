@@ -6,13 +6,17 @@ from pathlib import Path
 import yaml
 
 
+REPEAT_METHODS = ("donor_initialization", "donor_overlay", "donor_photo_overlay", "donor_replacement")
+UNION_METHODS = ("shared_union", "independent_union")
+UNION_ABLATIONS = (*UNION_METHODS, "matched_donor_template")
 TEXTURE_METHODS = (
     "independent_template", "shared_material", "shared_template", "shared_color",
-    "donor_basis_self_color", "donor_detail_residual",
-    "donor_projected_fit", "receiver_color_fit", "donor_projected_delta",
-    "donor_native_fit", "receiver_native_fit", "donor_layout_residual", "shifted_layout_residual",
-    "receiver_layout_residual", "donor_material_residual",
+    "donor_projected_delta", "donor_layout_residual",
+    *REPEAT_METHODS, *UNION_METHODS,
 )
+TEXTURE_CONTROLS = ("donor_projected_fit", "receiver_color_fit",
+                    "shifted_layout_residual", "receiver_layout_residual",
+                    "matched_donor_template")
 
 
 @dataclass
@@ -35,15 +39,14 @@ class TrainConfig:
 
 @dataclass
 class TextureConfig:
-    """Repeated-planar-texture discovery and joint shared-template fitting."""
+    """Repeated-material and 3D repeat refinement."""
 
     method: str = "shared_material"
     compare_methods: list[str] = field(default_factory=list)
     maximum_matches: int = 32
     proposal_neighbors: int = 4
     proposal_priority: str = "similarity"
-    native_texture_model: str = "sampled"
-    native_bake_basis: str = "existing"
+    layout_fit_screen: bool = False
     atlas_frames: int = 32
     maximum_planes: int = 8
     atlas_size: int = 896
@@ -61,7 +64,9 @@ class TextureConfig:
     minimum_opacity: float = .03
     maximum_instance_rotation: float = 15.
     detail_donor_ratio: float = 1.5
-    equal_resolution_consensus: bool = False
+    repeat_maximum_frames: int = 700
+    repeat_warmup_steps: int = 0
+    repeat_continuation_steps: int = 2000
     on_no_match: str = "skip"
     iterations: int = 2000
     warmup: int = 200
@@ -92,32 +97,22 @@ class TextureConfig:
         import math
 
         methods = [self.method, *self.compare_methods]
-        if (not all(isinstance(method, str) for method in methods)
-                or any(method not in TEXTURE_METHODS for method in methods)
+        if (self.method not in TEXTURE_METHODS
+                or any(method not in TEXTURE_METHODS + TEXTURE_CONTROLS for method in self.compare_methods)
                 or len(set(methods)) != len(methods)):
-            raise ValueError(f"Choose distinct texture methods from {TEXTURE_METHODS}")
+            raise ValueError("Choose a supported texture method and distinct comparison methods")
+        if set(methods).intersection(REPEAT_METHODS) and len(methods) != 1:
+            raise ValueError("3D repeat methods include an ordinary continuation control")
         if self.on_no_match not in {"skip", "error"}:
             raise ValueError("texture.on_no_match must be skip or error")
-        if self.equal_resolution_consensus and set(methods) & {
-                "donor_detail_residual", "donor_projected_fit", "receiver_color_fit", "donor_projected_delta",
-                "donor_native_fit", "receiver_native_fit", "donor_layout_residual", "shifted_layout_residual",
-                "receiver_layout_residual", "donor_material_residual"}:
-            raise ValueError("Donor residual and native fits require a strict donor-detail match")
         if self.proposal_priority not in {"similarity", "texture_error", "recoverable_error"}:
             raise ValueError("texture.proposal_priority must be similarity, texture_error or recoverable_error")
-        if self.native_texture_model not in {"sampled", "borrowed_lattice", "native_texels"}:
-            raise ValueError("texture.native_texture_model must be sampled, borrowed_lattice or native_texels")
-        if self.native_bake_basis not in {"existing", "surface"}:
-            raise ValueError("texture.native_bake_basis must be existing or surface")
-        if self.native_texture_model == "native_texels" and self.native_bake_basis == "surface":
-            raise ValueError("Native texel fitting uses the existing bake basis")
-        if self.equal_resolution_consensus and self.proposal_priority != "similarity":
-            raise ValueError("Texture-error ranking requires strict donor-detail matching")
         integers = (
             "maximum_matches", "proposal_neighbors", "ownership_candidates", "atlas_frames",
             "maximum_planes", "atlas_size", "period_phase_steps",
             "chart_size", "ownership_views", "minimum_seen_views", "minimum_primitives",
             "maximum_template_gaussians", "iterations", "warmup", "seed", "unfreeze_ramp",
+            "repeat_maximum_frames", "repeat_warmup_steps", "repeat_continuation_steps",
         )
         if any(not isinstance(getattr(self, key), int) or isinstance(getattr(self, key), bool)
                for key in integers):
@@ -131,6 +126,11 @@ class TextureConfig:
                 and 200 <= self.iterations <= 3000 and 0 <= self.warmup < self.iterations
                 and self.seed >= 0 and 0 <= self.unfreeze_ramp <= self.iterations):
             raise ValueError("Invalid texture sampling, ownership, primitive, or optimization limits")
+        if (self.repeat_maximum_frames < 3 or self.repeat_warmup_steps < 0
+                or self.repeat_continuation_steps < 1):
+            raise ValueError("Invalid 3D repeat discovery or continuation settings")
+        if self.repeat_warmup_steps and self.method != "donor_initialization":
+            raise ValueError("Only donor_initialization uses repeat_warmup_steps")
         numeric = [value for value in asdict(self).values()
                    if isinstance(value, (float, int)) and not isinstance(value, bool)]
         if not all(math.isfinite(value) for value in numeric):
@@ -149,8 +149,11 @@ class TextureConfig:
         )
         if any(getattr(self, key) <= 0 for key in positive) or any(getattr(self, key) < 0 for key in nonnegative):
             raise ValueError("Invalid texture bounds, learning rates, or regularization")
-        if not isinstance(self.decay, bool) or not isinstance(self.equal_resolution_consensus, bool):
-            raise TypeError("texture.decay and texture.equal_resolution_consensus must be true or false")
+        if not isinstance(self.decay, bool) or not isinstance(self.layout_fit_screen, bool):
+            raise TypeError("texture.decay and texture.layout_fit_screen must be true or false")
+        if self.layout_fit_screen and (self.method != "donor_layout_residual"
+                                       or set(self.compare_methods).intersection(TEXTURE_CONTROLS[:2])):
+            raise ValueError("Layout screening requires a donor layout and compatible controls")
         return self
 
 

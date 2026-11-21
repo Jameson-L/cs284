@@ -25,7 +25,6 @@ texture:
   minimum_opacity: 0.03
   maximum_instance_rotation: 15.0
   detail_donor_ratio: 1.5
-  equal_resolution_consensus: false
   on_no_match: skip
   iterations: 2000
   warmup: 200

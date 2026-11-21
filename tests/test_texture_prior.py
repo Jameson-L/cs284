@@ -1,10 +1,7 @@
 import cv2
 import numpy as np
 
-from gamesplat.texture_diagnostic import (
-    blend_probes, fit_normal_shift, footprint_filter, normal_shift_derivatives, probe_summary,
-)
-from gamesplat.texel_texture import reconstruct_texels
+from gamesplat.color_transfer import blend_probes, footprint_filter
 from gamesplat.texture_prior import (
     align_affine,
     align_translation,
@@ -22,19 +19,6 @@ from gamesplat.texture_prior import (
     registration_interior,
     spectral_prior,
 )
-
-
-def test_camera_translation_predicts_chart_parallax_from_plane_depth_error():
-    y, x = np.mgrid[:16, :16]/15
-    world = np.stack([x, y, np.full_like(x, -3.)], -1)
-    cameras = np.c_[np.linspace(-1, 1, 12), np.full(12, .5), np.zeros(12)]
-    derivatives = normal_shift_derivatives(world, cameras)
-    relative = derivatives-derivatives[0]
-    np.testing.assert_allclose(relative[:, 0], -(cameras[:, 0]-cameras[0, 0])*5)
-    np.testing.assert_allclose(relative[:, 1], 0)
-    result = fit_normal_shift(relative, relative*.03)
-    np.testing.assert_allclose(result["normal_offset_fraction"], .03)
-    assert result["cross_view_shift_error_reduction"] > .999
 
 
 def test_partial_visibility_is_excluded_before_blurring_and_registration():
@@ -75,32 +59,12 @@ def test_footprint_filter_respects_anisotropic_receiver_resolution():
     np.testing.assert_allclose(filtered[..., 1], image[..., 1], atol=1e-6)
 
 
-def test_donor_probe_calibration_does_not_reward_inconsistent_view_signals():
-    consistent = probe_summary([(1, .5, 1)]*8)
-    conflicting = probe_summary([(1, .5, 1), (1, .5, 1), (1, -.5, 1), (1, -.5, 1)]*2)
-    assert consistent["cross_view_error_reduction"] == .25
-    assert conflicting["cross_view_error_reduction"] < 0
-    assert conflicting["per_view_oracle_error_reduction"] > 0
-
-
 def test_joint_blend_reports_donor_gain_only_for_complementary_information():
     complementary = blend_probes([(1., np.eye(2), np.asarray([.4, .5]))]*8)
     redundant = blend_probes([(1., np.ones((2, 2)), np.asarray([.4, .4]))]*8)
     assert complementary["shared"]["error_reduction"] > complementary["receiver"]["error_reduction"]
     np.testing.assert_allclose(complementary["shared"]["weights"], [.4, .5])
     np.testing.assert_allclose(redundant["shared"]["error_reduction"], redundant["receiver"]["error_reduction"])
-
-
-def test_texel_lattice_recovers_nondefault_pitch_from_color_steps():
-    rng = np.random.default_rng(91)
-    colors = rng.uniform(.2, .8, (12, 12, 3)).astype(np.float32)
-    image = cv2.resize(colors, (84, 84), interpolation=cv2.INTER_NEAREST)
-    observed = cv2.GaussianBlur(image, (0, 0), .8)
-    result = reconstruct_texels(observed, np.ones((84, 84), dtype=bool))
-    assert result is not None
-    restored, support, lattice = result
-    np.testing.assert_allclose(lattice["pitch"], [7., 7.], atol=.15)
-    assert np.mean((restored[support]-image[support])**2) < np.mean((observed[support]-image[support])**2)
 
 
 def test_strict_detail_direction_can_reverse_the_atlas_proposal():

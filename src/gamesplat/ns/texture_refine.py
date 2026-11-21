@@ -9,6 +9,8 @@ import numpy as np
 import torch
 import yaml
 
+from gamesplat.color_transfer import rank_color_donors
+from gamesplat.config import REPEAT_METHODS
 from gamesplat.gaussian_ply import export_gaussian_ply, read_gaussian_ply
 from gamesplat.io import write_json
 from gamesplat.ns.shared_template import run_shared_template
@@ -84,8 +86,7 @@ def discover_repeated_material(data, output, cfg):
     )
     return discover_cached_materials(
         atlas_root, output, phase_steps=cfg.period_phase_steps, period_tolerance=cfg.period_tolerance,
-        maximum_receivers=max(1, cfg.maximum_matches // 2),
-        maximum_proposals=None if cfg.equal_resolution_consensus else cfg.maximum_matches,
+        maximum_proposals=cfg.maximum_matches,
         proposal_neighbors=cfg.proposal_neighbors, maximum_rotation=cfg.maximum_instance_rotation,
         proposal_priority=cfg.proposal_priority,
     )
@@ -93,6 +94,12 @@ def discover_repeated_material(data, output, cfg):
 
 def refine_texture(run_dir, output, cfg, *, evidence_from=None):
     """Prepare automatic evidence once and fit the explicitly selected regimes."""
+    if cfg.method in REPEAT_METHODS:
+        if evidence_from is not None:
+            raise ValueError("3D repeat methods discover evidence from the current training images")
+        from gamesplat.ns.rgb_repeat import refine_rgb_texture
+
+        return refine_rgb_texture(run_dir, output, cfg)
     data = PriorScene(run_dir=run_dir)
     original = {key: value.detach().clone() for key, value in data.model.gauss_params.items()}
     checkpoint_hash = file_sha256(data.checkpoint_path)
@@ -112,26 +119,38 @@ def refine_texture(run_dir, output, cfg, *, evidence_from=None):
     )
     root = output / "periodic"
     evidence_root = root
+    reuse_ownership = False
     if evidence_from is None:
         attempt = {"discovery": discover_repeated_material(data, root / "discovery", cfg)}
     else:
         previous = json.loads((evidence_from / "report.json").read_text())
-        settings = ("maximum_matches", "proposal_neighbors", "atlas_frames", "maximum_planes", "atlas_size",
-                    "period_phase_steps", "period_tolerance", "chart_size", "local_depth_tolerance",
-                    "maximum_instance_rotation", "equal_resolution_consensus")
         if (previous["status"] != "complete"
                 or previous["source_checkpoint_sha256"] != checkpoint_hash
-                or previous["dataset_sha256"] != provenance["dataset_sha256"]
-                or any(previous["configuration"].get(key) != getattr(cfg, key) for key in settings)
-                or previous["configuration"].get("proposal_priority", "similarity") != cfg.proposal_priority):
-            raise ValueError("Saved texture evidence requires the same checkpoint, dataset and discovery settings")
+                or previous["dataset_sha256"] != provenance["dataset_sha256"]):
+            raise ValueError("Saved texture evidence requires the same checkpoint and dataset")
         root.mkdir()
-        evidence_root = Path(previous["attempt"].get("evidence_from", str(evidence_from))) / "periodic"
-        attempt = {"discovery": previous["attempt"]["discovery"], "evidence_from": str(evidence_root.parent)}
-    records = json.loads((evidence_root / "discovery" / "surface_matches.json").read_text())["verified"]
-    attempt["verified_matches"] = len(records)
-    if records:
-        audit_path, ownership_path = evidence_root / "observations", root / "ownership"
+        cached_run = Path(previous.get("attempt", {}).get("evidence_from", str(evidence_from)))
+        if cfg.layout_fit_screen and (cached_run / "ownership" / "ownership.npz").is_file():
+            if previous["configuration"].get("local_depth_tolerance") != cfg.local_depth_tolerance:
+                raise ValueError("Saved layout evidence uses a different depth tolerance")
+            evidence_root = cached_run
+            reuse_ownership = True
+            attempt = {"evidence_from": str(cached_run)}
+        else:
+            settings = ("maximum_matches", "proposal_neighbors", "atlas_frames", "maximum_planes", "atlas_size",
+                        "period_phase_steps", "period_tolerance", "chart_size", "local_depth_tolerance",
+                        "maximum_instance_rotation", "proposal_priority")
+            if any(previous["configuration"].get(key) != getattr(cfg, key) for key in settings):
+                raise ValueError("Saved texture evidence uses different discovery settings")
+            evidence_root = cached_run / "periodic"
+            attempt = {"discovery": previous["attempt"]["discovery"], "evidence_from": str(cached_run)}
+    records = ([] if reuse_ownership else
+               json.loads((evidence_root / "discovery" / "surface_matches.json").read_text())["verified"])
+    if not reuse_ownership:
+        attempt["verified_matches"] = len(records)
+    if records or reuse_ownership:
+        audit_path = evidence_root / "observations"
+        ownership_path = (evidence_root if reuse_ownership else root) / "ownership"
         if evidence_from is None:
             observations = audit_observations(
                 audit_path, data=data, size=cfg.chart_size, reference_path=root / "discovery",
@@ -141,30 +160,44 @@ def refine_texture(run_dir, output, cfg, *, evidence_from=None):
             with np.load(audit_path / "observations.npz") as archive:
                 observations = {key: archive[key] for key in ("images", "renders", "visible", "world",
                                                                "intrinsics", "poses", "base_support")}
+        color_delta = cfg.method == "donor_projected_delta"
         candidates, diagnostics = build_prior_candidates(
-            observations, whole_chart=True, fuse_views=True,
-            equal_resolution_consensus=cfg.equal_resolution_consensus,
+            observations, whole_chart=True, fuse_views=not color_delta,
+            confidence_mode="model_error" if color_delta else "visibility",
             detail_donor_ratio=cfg.detail_donor_ratio,
         )
+        priority = None
+        if color_delta:
+            candidates, priority = rank_color_donors(observations, candidates)
+        elif reuse_ownership:
+            # Previously audited charts may have been registered using one
+            # reference view when the multiview texture fit was unavailable.
+            alternative, _ = build_prior_candidates(
+                observations, whole_chart=True, confidence_mode="model_error",
+                detail_donor_ratio=cfg.detail_donor_ratio,
+            )
+            candidates = [*alternative, *candidates]
         write_json(root / "candidates.json", diagnostics)
         print(f"Full-view audit accepted {len(candidates)} directed material candidates", flush=True)
         if candidates:
             from gamesplat.ns.texture_ownership import audit_primitive_ownership
 
-            owned = audit_primitive_ownership(ownership_path, audit="observations", audit_path=audit_path,
-                                      data=data, maximum_views=cfg.ownership_views,
-                                      equal_resolution_consensus=cfg.equal_resolution_consensus,
-                                      detail_donor_ratio=cfg.detail_donor_ratio,
-                                      observations=observations, candidates=candidates,
-                                      maximum_candidates=cfg.ownership_candidates,
-                                      maximum_rotation=cfg.maximum_instance_rotation)
-            attempt["ownership_candidates"] = len(owned["charts"])
+            if not reuse_ownership:
+                owned = audit_primitive_ownership(
+                    ownership_path, audit="observations", audit_path=audit_path,
+                    data=data, maximum_views=cfg.ownership_views,
+                    detail_donor_ratio=cfg.detail_donor_ratio,
+                    observations=observations, candidates=candidates,
+                    maximum_candidates=cfg.ownership_candidates,
+                    maximum_rotation=cfg.maximum_instance_rotation,
+                    evidence_priority=priority,
+                )
+                attempt["ownership_candidates"] = len(owned["charts"])
             methods = [cfg.method, *cfg.compare_methods]
             try:
-                fitted = run_shared_template(root / "fit", audit="observations", data=data,
-                                              audit_path=audit_path, ownership_path=ownership_path,
-                                              native=False, methods=methods, settings=cfg,
-                                              observations=observations, candidates=candidates)
+                fitted = run_shared_template(
+                    root / "fit", data, audit_path, ownership_path, cfg, observations, candidates,
+                )
             except NoTextureCandidates as exc:
                 attempt["reason"] = str(exc)
             else:
