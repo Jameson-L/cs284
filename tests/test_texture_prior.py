@@ -1,20 +1,127 @@
 import cv2
 import numpy as np
 
+from gamesplat.texture_diagnostic import (
+    blend_probes, fit_normal_shift, footprint_filter, normal_shift_derivatives, probe_summary,
+)
+from gamesplat.texel_texture import reconstruct_texels
 from gamesplat.texture_prior import (
     align_affine,
     align_translation,
+    build_prior_candidates,
     correlation,
     detail_correlation,
     frequency_confidence,
     frequency_fuse,
     independent_donor_consensus,
+    masked_blur,
     model_error_confidence,
     pixel_intersect,
     pixel_project,
     pixel_visible,
+    registration_interior,
     spectral_prior,
 )
+
+
+def test_camera_translation_predicts_chart_parallax_from_plane_depth_error():
+    y, x = np.mgrid[:16, :16]/15
+    world = np.stack([x, y, np.full_like(x, -3.)], -1)
+    cameras = np.c_[np.linspace(-1, 1, 12), np.full(12, .5), np.zeros(12)]
+    derivatives = normal_shift_derivatives(world, cameras)
+    relative = derivatives-derivatives[0]
+    np.testing.assert_allclose(relative[:, 0], -(cameras[:, 0]-cameras[0, 0])*5)
+    np.testing.assert_allclose(relative[:, 1], 0)
+    result = fit_normal_shift(relative, relative*.03)
+    np.testing.assert_allclose(result["normal_offset_fraction"], .03)
+    assert result["cross_view_shift_error_reduction"] > .999
+
+
+def test_partial_visibility_is_excluded_before_blurring_and_registration():
+    image = np.full((64, 64, 3), .4, np.float32)
+    mask = np.ones((64, 64), bool)
+    mask[:, :12] = False
+    image[:, :12] = 1
+    result = masked_blur(image, mask, 3)
+    np.testing.assert_allclose(result[mask], .4, atol=1e-6)
+    interior = registration_interior(mask, 5)
+    assert not interior[:, :19].any()
+    assert interior[:, 19].any()
+    assert not interior[:7].any()
+
+
+def test_translation_keeps_valid_phase_estimate_when_ecc_fails(monkeypatch):
+    def fail_ecc(*args):
+        raise cv2.error("no convergence")
+
+    image = np.random.default_rng(99).random((48, 48, 3), dtype=np.float32)
+    moved = cv2.warpAffine(image, np.float32([[1, 0, 2], [0, 1, -1]]), (48, 48))
+    monkeypatch.setattr(cv2, "phaseCorrelate", lambda *args: ((2., -1.), .9))
+    monkeypatch.setattr(cv2, "findTransformECC", fail_ecc)
+    aligned, transform = align_translation(image, moved, np.ones((48, 48), bool))
+    np.testing.assert_allclose(transform[:, 2], [2, -1])
+    np.testing.assert_array_equal(aligned[4:-4, 4:-4], image[4:-4, 4:-4])
+
+
+def test_footprint_filter_respects_anisotropic_receiver_resolution():
+    y, x = np.mgrid[:64, :64]
+    stripe_x = np.cos(2*np.pi*12*x/64)
+    stripe_y = np.cos(2*np.pi*12*y/64)
+    image = np.stack([stripe_x, stripe_y, stripe_y], axis=-1).astype(np.float32)
+    same = footprint_filter(image, np.eye(2), np.eye(2))
+    filtered = footprint_filter(image, np.eye(2), np.diag([.2, 1.]))
+    np.testing.assert_allclose(same, image, atol=1e-6)
+    assert filtered[8:-8, 8:-8, 0].std() < .2*stripe_x.std()
+    np.testing.assert_allclose(filtered[..., 1], image[..., 1], atol=1e-6)
+
+
+def test_donor_probe_calibration_does_not_reward_inconsistent_view_signals():
+    consistent = probe_summary([(1, .5, 1)]*8)
+    conflicting = probe_summary([(1, .5, 1), (1, .5, 1), (1, -.5, 1), (1, -.5, 1)]*2)
+    assert consistent["cross_view_error_reduction"] == .25
+    assert conflicting["cross_view_error_reduction"] < 0
+    assert conflicting["per_view_oracle_error_reduction"] > 0
+
+
+def test_joint_blend_reports_donor_gain_only_for_complementary_information():
+    complementary = blend_probes([(1., np.eye(2), np.asarray([.4, .5]))]*8)
+    redundant = blend_probes([(1., np.ones((2, 2)), np.asarray([.4, .4]))]*8)
+    assert complementary["shared"]["error_reduction"] > complementary["receiver"]["error_reduction"]
+    np.testing.assert_allclose(complementary["shared"]["weights"], [.4, .5])
+    np.testing.assert_allclose(redundant["shared"]["error_reduction"], redundant["receiver"]["error_reduction"])
+
+
+def test_texel_lattice_recovers_nondefault_pitch_from_color_steps():
+    rng = np.random.default_rng(91)
+    colors = rng.uniform(.2, .8, (12, 12, 3)).astype(np.float32)
+    image = cv2.resize(colors, (84, 84), interpolation=cv2.INTER_NEAREST)
+    observed = cv2.GaussianBlur(image, (0, 0), .8)
+    result = reconstruct_texels(observed, np.ones((84, 84), dtype=bool))
+    assert result is not None
+    restored, support, lattice = result
+    np.testing.assert_allclose(lattice["pitch"], [7., 7.], atol=.15)
+    assert np.mean((restored[support]-image[support])**2) < np.mean((observed[support]-image[support])**2)
+
+
+def test_strict_detail_direction_can_reverse_the_atlas_proposal():
+    size = 64
+    y, x = np.mgrid[:size, :size]
+    color = .5+.14*np.cos(2*np.pi*x*3/size)+.04*np.cos(2*np.pi*y*15/size)
+    image = np.repeat(color[..., None], 3, axis=-1).astype(np.float32)
+    chart = np.stack([x/size, y/size, np.full_like(x, -4)], axis=-1).astype(np.float32)
+    observations = {
+        "images": np.stack([image, image])[None, None],
+        "visible": np.ones((1, 1, 2, size, size), dtype=bool),
+        "base_support": np.ones((1, size, size), dtype=bool),
+        "world": np.stack([chart, chart+[0, 0, 3]])[None],
+        "intrinsics": np.asarray([[44., 44., 32., 32.]]),
+        "poses": np.eye(4)[None, :3],
+    }
+    candidates, _ = build_prior_candidates(observations, whole_chart=True, fuse_views=True)
+    assert len(candidates) == 1
+    metadata = candidates[0]["metadata"]
+    assert metadata["donor_side"] == 1 and metadata["receiving_side"] == 0
+    assert metadata["evidence_mode"] == "detail_transfer"
 
 
 def test_model_confidence_can_detect_underfitting_in_an_observable_frequency():

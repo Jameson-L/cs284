@@ -80,15 +80,18 @@ def discover_repeated_material(data, output, cfg):
     atlas_root = output.parent / "atlases"
     discover_planar_repeats(
         atlas_root, data=data, frames=cfg.atlas_frames, maximum_planes=cfg.maximum_planes,
-        atlas_size=cfg.atlas_size, build_atlases_only=True,
+        atlas_size=cfg.atlas_size, build_atlases_only=True, record_render=cfg.proposal_priority != "similarity",
     )
     return discover_cached_materials(
         atlas_root, output, phase_steps=cfg.period_phase_steps, period_tolerance=cfg.period_tolerance,
         maximum_receivers=max(1, cfg.maximum_matches // 2),
+        maximum_proposals=None if cfg.equal_resolution_consensus else cfg.maximum_matches,
+        proposal_neighbors=cfg.proposal_neighbors, maximum_rotation=cfg.maximum_instance_rotation,
+        proposal_priority=cfg.proposal_priority,
     )
 
 
-def refine_texture(run_dir, output, cfg):
+def refine_texture(run_dir, output, cfg, *, evidence_from=None):
     """Prepare automatic evidence once and fit the explicitly selected regimes."""
     data = PriorScene(run_dir=run_dir)
     original = {key: value.detach().clone() for key, value in data.model.gauss_params.items()}
@@ -108,25 +111,60 @@ def refine_texture(run_dir, output, cfg):
         {key: torch.nn.Parameter(value.clone(), requires_grad=False) for key, value in original.items()}
     )
     root = output / "periodic"
-    attempt = {"discovery": discover_repeated_material(data, root / "discovery", cfg)}
-    records = json.loads((root / "discovery" / "surface_matches.json").read_text())["verified"]
+    evidence_root = root
+    if evidence_from is None:
+        attempt = {"discovery": discover_repeated_material(data, root / "discovery", cfg)}
+    else:
+        previous = json.loads((evidence_from / "report.json").read_text())
+        settings = ("maximum_matches", "proposal_neighbors", "atlas_frames", "maximum_planes", "atlas_size",
+                    "period_phase_steps", "period_tolerance", "chart_size", "local_depth_tolerance",
+                    "maximum_instance_rotation", "equal_resolution_consensus")
+        if (previous["status"] != "complete"
+                or previous["source_checkpoint_sha256"] != checkpoint_hash
+                or previous["dataset_sha256"] != provenance["dataset_sha256"]
+                or any(previous["configuration"].get(key) != getattr(cfg, key) for key in settings)
+                or previous["configuration"].get("proposal_priority", "similarity") != cfg.proposal_priority):
+            raise ValueError("Saved texture evidence requires the same checkpoint, dataset and discovery settings")
+        root.mkdir()
+        evidence_root = Path(previous["attempt"].get("evidence_from", str(evidence_from))) / "periodic"
+        attempt = {"discovery": previous["attempt"]["discovery"], "evidence_from": str(evidence_root.parent)}
+    records = json.loads((evidence_root / "discovery" / "surface_matches.json").read_text())["verified"]
     attempt["verified_matches"] = len(records)
     if records:
-        audit_path, ownership_path = root / "observations", root / "ownership"
-        audit_observations(audit_path, data=data, size=cfg.chart_size,
-                           reference_path=root / "discovery", local_depth_tolerance=cfg.local_depth_tolerance)
-        with np.load(audit_path / "observations.npz") as observations:
-            candidates, _ = build_prior_candidates(observations, whole_chart=True, fuse_views=True)
+        audit_path, ownership_path = evidence_root / "observations", root / "ownership"
+        if evidence_from is None:
+            observations = audit_observations(
+                audit_path, data=data, size=cfg.chart_size, reference_path=root / "discovery",
+                local_depth_tolerance=cfg.local_depth_tolerance, return_observations=True,
+            )
+        else:
+            with np.load(audit_path / "observations.npz") as archive:
+                observations = {key: archive[key] for key in ("images", "renders", "visible", "world",
+                                                               "intrinsics", "poses", "base_support")}
+        candidates, diagnostics = build_prior_candidates(
+            observations, whole_chart=True, fuse_views=True,
+            equal_resolution_consensus=cfg.equal_resolution_consensus,
+            detail_donor_ratio=cfg.detail_donor_ratio,
+        )
+        write_json(root / "candidates.json", diagnostics)
+        print(f"Full-view audit accepted {len(candidates)} directed material candidates", flush=True)
         if candidates:
             from gamesplat.ns.texture_ownership import audit_primitive_ownership
 
-            audit_primitive_ownership(ownership_path, audit="observations", audit_path=audit_path,
-                                      data=data, maximum_views=cfg.ownership_views)
+            owned = audit_primitive_ownership(ownership_path, audit="observations", audit_path=audit_path,
+                                      data=data, maximum_views=cfg.ownership_views,
+                                      equal_resolution_consensus=cfg.equal_resolution_consensus,
+                                      detail_donor_ratio=cfg.detail_donor_ratio,
+                                      observations=observations, candidates=candidates,
+                                      maximum_candidates=cfg.ownership_candidates,
+                                      maximum_rotation=cfg.maximum_instance_rotation)
+            attempt["ownership_candidates"] = len(owned["charts"])
             methods = [cfg.method, *cfg.compare_methods]
             try:
                 fitted = run_shared_template(root / "fit", audit="observations", data=data,
                                               audit_path=audit_path, ownership_path=ownership_path,
-                                              native=False, methods=methods, settings=cfg)
+                                              native=False, methods=methods, settings=cfg,
+                                              observations=observations, candidates=candidates)
             except NoTextureCandidates as exc:
                 attempt["reason"] = str(exc)
             else:

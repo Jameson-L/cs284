@@ -17,6 +17,7 @@ def calibrated_dataset(tmp_path):
 
 def test_configuration_and_names_are_strict():
     assert config_from_dict({"train": {"iterations": 10}}).train.iterations == 10
+    assert config_from_dict({"texture": {"detail_donor_ratio": 1.2}}).texture.detail_donor_ratio == 1.2
     with pytest.raises(ValueError, match="only train and texture"):
         config_from_dict({"mask": {}})
     with pytest.raises(ValueError, match="Invalid configuration field"):

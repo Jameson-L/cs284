@@ -59,8 +59,13 @@ def test_texture_artifact_is_activated_and_used_by_artifact_commands(tmp_path, m
                 "config_path": "/refined/config.yml" if status == "complete" else "/original/config.yml"}
 
     monkeypatch.setitem(sys.modules, "gamesplat.ns.texture_refine", SimpleNamespace(refine_texture=backend))
+    validation = {"split": "val", "summary": {"baseline": {"psnr": 20.0}}}
+    monkeypatch.setitem(sys.modules, "gamesplat.ns.texture_validation",
+                        SimpleNamespace(evaluate_texture_validation=lambda *args, **kwargs: validation))
     report = run_texture(run, cfg)
     assert active_texture(run)["status"] == status
+    if status == "complete":
+        assert report["validation"] == validation
     assert (run / "run.json").read_bytes() == original
     for action in ("export", "evaluate", "render"):
         assert artifact_command(action, run)[artifact_command(action, run).index("--load-config") + 1] == report["config_path"]

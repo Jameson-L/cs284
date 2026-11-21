@@ -1,0 +1,6 @@
+texture:
+  method: donor_projected_delta
+  equal_resolution_consensus: false
+  proposal_priority: texture_error
+  ownership_candidates: 8
+  iterations: 300

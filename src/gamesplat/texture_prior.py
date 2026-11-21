@@ -75,6 +75,31 @@ def detail_correlation(a, b, support, sigma=2.0):
     return correlation(a, b, support)
 
 
+def masked_blur(image, support, sigma):
+    weight = support.astype(np.float32)
+    numerator = cv2.GaussianBlur(image*weight[..., None], (0, 0), sigma)
+    denominator = cv2.GaussianBlur(weight, (0, 0), sigma)
+    return numerator/np.maximum(denominator[..., None], 1e-8)
+
+
+def registration_interior(support, displacement):
+    """Keep a common interior visible during registration's entire search."""
+    margin = int(np.ceil(displacement))+2
+    kernel = np.ones((2*margin+1, 2*margin+1), np.uint8)
+    return cv2.erode(support.astype(np.uint8), kernel,
+                     borderType=cv2.BORDER_CONSTANT, borderValue=0).astype(bool)
+
+
+def registration_support_mask(receiver_mask, donor_mask, maximum_shift):
+    overlap = receiver_mask & donor_mask
+    interior = registration_interior(overlap, maximum_shift)
+    if interior.mean() >= .25:
+        return interior
+    # Depth visibility can contain isolated holes. Retain the visible samples
+    # and use mask-normalized blur instead of expanding each hole by the full shift.
+    return overlap & registration_interior(np.ones_like(overlap), maximum_shift)
+
+
 def align_translation(reference, image, support, maximum_shift=4):
     """Refine a geometric chart warp using observed, mean-free texture detail."""
     def detail(im):
@@ -88,15 +113,16 @@ def align_translation(reference, image, support, maximum_shift=4):
     shift, response = cv2.phaseCorrelate(a*window, b*window)
     if response > .1 and np.linalg.norm(shift) <= maximum_shift:
         transform[:, 2] = shift
+    initial = transform.copy()
     try:
         _, transform = cv2.findTransformECC(a, b, transform,
                                            cv2.MOTION_TRANSLATION,
                                            (cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 60, 1e-5),
                                            mask, 3)
     except cv2.error:
-        return image, np.eye(2, 3, dtype=np.float32)
-    if np.linalg.norm(transform[:, 2]) > maximum_shift:
-        return image, np.eye(2, 3, dtype=np.float32)
+        transform = initial
+    if not np.isfinite(transform).all() or np.linalg.norm(transform[:, 2]) > maximum_shift:
+        transform = initial
     aligned = cv2.warpAffine(image, transform, (image.shape[1], image.shape[0]),
                              flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
                              borderMode=cv2.BORDER_REFLECT101)
@@ -282,7 +308,8 @@ def fuse_chart_views(images, matrices, masks, eligible, reference, maximum_views
 def build_prior_candidates(observations, minimum_square=24, chart_size=64, maximum_tiles=1,
                             fuse_views=False, alignment_mode="translation", whole_chart=False,
                             require_donor_consensus=False, minimum_donor_correlation=.85,
-                            weight_donor_coherence=False, confidence_mode="visibility"):
+                            weight_donor_coherence=False, confidence_mode="visibility",
+                            equal_resolution_consensus=False, detail_donor_ratio=1.5):
     """Pure CPU, training-only preparation of globally confidence-gated priors."""
     images, visible = observations["images"], observations["visible"]
     world = observations["world"]
@@ -315,8 +342,6 @@ def build_prior_candidates(observations, minimum_square=24, chart_size=64, maxim
         for side in range(2):
             points.append(cv2.resize(world[pair, side, y:y+size, x:x+size],
                                       (chart_size, chart_size), interpolation=cv2.INTER_LINEAR))
-            texture.append(np.asarray([cv2.resize(im[pair, side, y:y+size, x:x+size],
-                                                   (chart_size, chart_size)) for im in images]))
             support.append(np.asarray([cv2.resize(v[pair, side, y:y+size, x:x+size].astype(np.uint8),
                                                    (chart_size, chart_size), interpolation=cv2.INTER_NEAREST)
                                        > 0 for v in visible]))
@@ -330,9 +355,17 @@ def build_prior_candidates(observations, minimum_square=24, chart_size=64, maxim
         if not all(len(ids) for ids in eligible):
             diagnostics.append({"pair": pair, "rejected": "no_well_visible_training_views"})
             continue
+        resolutions = [float(np.linalg.svd(matrices[s][best[s]], compute_uv=False)[-1]) for s in range(2)]
+        if (confidence_mode == "visibility" and not equal_resolution_consensus
+                and max(resolutions) < detail_donor_ratio*min(resolutions)):
+            diagnostics.append({"pair": pair, "rejected": "no_global_donor_resolution_advantage",
+                                "side_resolutions": resolutions})
+            continue
         confidence = [frequency_confidence(matrices[s][eligible[s]], chart_size) for s in range(2)]
         fused, used = [], []
         for side in range(2):
+            texture.append(np.asarray([cv2.resize(im[pair, side, y:y+size, x:x+size],
+                                                   (chart_size, chart_size)) for im in images]))
             if fuse_views:
                 value, ids = fuse_chart_views(texture[side], matrices[side], support[side], eligible[side], best[side])
             else:
@@ -340,50 +373,68 @@ def build_prior_candidates(observations, minimum_square=24, chart_size=64, maxim
             fused.append(value); used.append(ids)
         for receiving in range(2):
             donor = 1-receiving
+            r_scale, d_scale = resolutions[receiving], resolutions[donor]
             donation = frequency_confidence(matrices[donor][used[donor]], chart_size) if fuse_views else confidence[donor]
             if confidence_mode == "model_error":
                 donation = frequency_confidence(matrices[donor][[best[donor]]], chart_size)
             band = (donation.copy() if confidence_mode == "model_error" else
-                    np.maximum(donation-confidence[receiving], 0)).astype(np.float32)
+                    np.maximum(donation-confidence[receiving], 0)
+                    if d_scale >= detail_donor_ratio*r_scale else np.zeros_like(donation)).astype(np.float32)
             info = float(band.mean())
+            evidence_mode = "detail_transfer"
             if info < .005:
-                diagnostics.append({"pair": pair, "tile": tile, "receiving_side": receiving,
-                                    "rejected": "no_global_donor_frequency_advantage", "band_fraction": info})
-                continue
-            receiver = fused[receiving]
+                if not equal_resolution_consensus:
+                    diagnostics.append({"pair": pair, "tile": tile, "receiving_side": receiving,
+                                        "rejected": "no_global_donor_frequency_advantage", "band_fraction": info})
+                    continue
+                band = np.minimum(donation, confidence[receiving]).astype(np.float32)
+                info = float(band.mean())
+                evidence_mode = "equal_resolution_consensus"
+            receiver = fused[receiving].copy()
             donated = fused[donor]
-            r_scale = float(np.linalg.svd(matrices[receiving][best[receiving]], compute_uv=False)[-1])
-            d_scale = float(np.linalg.svd(matrices[donor][best[donor]], compute_uv=False)[-1])
             common_sigma = max(.5, .5/max(min(r_scale, d_scale), .1))
-            registration_support = np.ones(receiver.shape[:2], bool)
+            receiver_mask = support[receiving][best[receiving]]
+            donor_mask = support[donor][best[donor]]
+            registration_support = registration_support_mask(receiver_mask, donor_mask, 5)
+            if registration_support.sum() < max(128, chart_size**2*.25):
+                diagnostics.append({"pair": pair, "tile": tile, "receiving_side": receiving,
+                                    "rejected": "insufficient_registration_overlap"})
+                continue
+            reference = masked_blur(receiver, receiver_mask, common_sigma)
+            source = masked_blur(donated, donor_mask, common_sigma)
             affine_accepted = False
             if alignment_mode == "affine":
-                _, shift, affine_accepted = align_affine(cv2.GaussianBlur(receiver, (0, 0), common_sigma),
-                                           cv2.GaussianBlur(donated, (0, 0), common_sigma), registration_support)
+                _, shift, affine_accepted = align_affine(reference, source, registration_support)
             elif alignment_mode == "translation":
-                _, shift = align_translation(cv2.GaussianBlur(receiver, (0, 0), common_sigma),
-                                           cv2.GaussianBlur(donated, (0, 0), common_sigma),
-                                           registration_support, maximum_shift=5)
+                _, shift = align_translation(reference, source, registration_support, maximum_shift=5)
             else:
                 raise ValueError("Unknown texture registration model")
             donated = cv2.warpAffine(donated, shift, (chart_size, chart_size),
                                       flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
                                       borderMode=cv2.BORDER_REFLECT101)
-            source_support = cv2.warpAffine(registration_support.astype(np.uint8), shift, (chart_size, chart_size),
-                                 flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_CONSTANT) > 0
+            source_support = cv2.warpAffine(donor_mask.astype(np.float32), shift, (chart_size, chart_size),
+                                flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_CONSTANT) > .999
             if alignment_mode == "affine":
                 donor_indices = [best[donor]] if confidence_mode == "model_error" else (used[donor] if fuse_views else eligible[donor])
                 donation = frequency_confidence(matrices[donor][donor_indices]@shift[:, :2], chart_size)
                 band = (donation.copy() if confidence_mode == "model_error" else
-                        np.maximum(donation-confidence[receiving], 0)).astype(np.float32)
+                        np.maximum(donation-confidence[receiving], 0)
+                        if d_scale >= detail_donor_ratio*r_scale else np.zeros_like(donation)).astype(np.float32)
                 info = float(band.mean())
                 if info < .005:
-                    continue
-                donated[~source_support] = receiver[~source_support]
-            low_r = cv2.GaussianBlur(receiver, (0, 0), 6)
-            low_d = cv2.GaussianBlur(donated, (0, 0), 6)
+                    if not equal_resolution_consensus:
+                        continue
+                    band = np.minimum(donation, confidence[receiving]).astype(np.float32)
+                    info = float(band.mean())
+                    evidence_mode = "equal_resolution_consensus"
+            low_r = masked_blur(receiver, receiver_mask, 6)
+            low_d = masked_blur(donated, source_support, 6)
             gain = np.clip(low_r/np.maximum(low_d, .03), .4, 2.5)
             normalized = donated*gain
+            transfer_support = source_support & receiver_mask
+            for image in (receiver, normalized):
+                # Do not ring around a hole when verifying or decomposing detail.
+                image[~transfer_support] = masked_blur(image, transfer_support, 4)[~transfer_support]
             common = np.minimum(donation, confidence[receiving]) if alignment_mode == "affine" else np.minimum(confidence[0], confidence[1])
             common_images = [np.fft.ifft2(np.fft.fft2(a, axes=(0, 1))*common[..., None],
                                           axes=(0, 1)).real.astype(np.float32)
@@ -393,8 +444,7 @@ def build_prior_candidates(observations, minimum_square=24, chart_size=64, maxim
                                   (chart_size, chart_size), interpolation=cv2.INTER_NEAREST) > 0
             if whole_chart:
                 interior &= cv2.erode(canonical_support.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
-            if alignment_mode == "affine":
-                interior &= cv2.erode(source_support.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+            interior &= transfer_support
             score = correlation(*common_images, interior)
             detail = detail_correlation(*common_images, interior)
             row = {"pair": pair, "tile": tile, "receiving_side": receiving, "donor_side": donor,
@@ -402,7 +452,7 @@ def build_prior_candidates(observations, minimum_square=24, chart_size=64, maxim
                    "receiver_view": best[receiving], "donor_view": best[donor],
                    "receiver_resolution": r_scale, "donor_resolution": d_scale,
                    "common_correlation": score, "common_detail_correlation": detail,
-                   "alignment": shift.tolist()}
+                   "alignment": shift.tolist(), "evidence_mode": evidence_mode}
             if fuse_views:
                 row.update(donor_fused_views=[int(i) for i in used[donor]],
                            receiver_fused_views=[int(i) for i in used[receiving]])
@@ -437,8 +487,8 @@ def build_prior_candidates(observations, minimum_square=24, chart_size=64, maxim
                 continue
             candidates.append({"metadata": row, "world": points[receiving],
                                "donor_world": points[donor],
-                               "canonical_support": canonical_support,
-                               "target": normalized.astype(np.float32), "band": band,
+                               "canonical_support": canonical_support, "transfer_support": transfer_support,
+                               "target": normalized.astype(np.float32), "band": band, "donor_confidence": donation,
                                "receiver": receiver, "donor": donated,
                                "views": eligible[receiving].tolist(),
                                "source_support": support[receiving],

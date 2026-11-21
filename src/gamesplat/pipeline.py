@@ -86,18 +86,22 @@ def run_workflow(dataset: Path, run_dir: Path, cfg: Config) -> dict:
         raise ValueError("Dataset and run directory must be separate, non-nested paths")
     manifest_path = run_dir.with_name(run_dir.name + "-workflow.json")
     completed = []
+    retry_skipped_texture = False
     if run_dir.exists():
         run_manifest = run_dir / "run.json"
         if not run_manifest.is_file() or json.loads(run_manifest.read_text()).get("status") != "complete":
             raise FileExistsError("Workflow output already exists; use a new run directory")
-        if active_texture(run_dir) is not None:
+        texture = active_texture(run_dir)
+        if texture is not None and texture["status"] == "complete":
             raise FileExistsError("Texture refinement has already completed for this run")
+        retry_skipped_texture = texture is not None
         completed = ["train"]
     if manifest_path.exists():
         previous = json.loads(manifest_path.read_text())
-        if previous.get("status") == "complete":
+        if previous.get("status") == "complete" and not retry_skipped_texture:
             raise FileExistsError("Workflow output already exists; use a new run directory")
-        completed = previous.get("completed_stages", completed)
+        if not retry_skipped_texture:
+            completed = previous.get("completed_stages", completed)
 
     def texture_stage():
         output = run_dir / "texture" / cfg.texture.method

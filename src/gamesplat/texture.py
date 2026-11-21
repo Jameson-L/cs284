@@ -47,7 +47,7 @@ def active_texture(run_dir):
     return report
 
 
-def run_texture(run_dir, cfg, output=None):
+def run_texture(run_dir, cfg, output=None, *, evidence_from=None):
     """Refine one completed Gaussian run and activate its selected method."""
     cfg.validate()
     run_dir = Path(run_dir).resolve()
@@ -66,7 +66,13 @@ def run_texture(run_dir, cfg, output=None):
     try:
         from .ns.texture_refine import refine_texture
 
-        report.update(refine_texture(run_dir, output, cfg.texture))
+        kwargs = {"evidence_from": Path(evidence_from)} if evidence_from is not None else {}
+        report.update(refine_texture(run_dir, output, cfg.texture, **kwargs))
+        if report["status"] == "complete":
+            from .ns.texture_validation import evaluate_texture_validation
+
+            report["validation"] = evaluate_texture_validation(run_dir, report, persist=False)
+            report["validation_views_evaluated"] = True
         if report["source_manifest_sha256"] != file_sha256(manifest_path):
             raise RuntimeError("Source run changed during texture refinement")
         report["elapsed_seconds"] = time.monotonic()-start

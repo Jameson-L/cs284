@@ -30,7 +30,7 @@ def world_grid(corners, size):
 
 def discover_planar_repeats(output, frames=24, maximum_planes=8, maximum_records=32,
                             maximum_per_plane=8, atlas_reference=None, scene=None, source_run=None, data=None,
-                            atlas_size=896, build_atlases_only=False):
+                            atlas_size=896, build_atlases_only=False, record_render=False):
     output = Path(output)
     if output.exists():
         raise FileExistsError(output)
@@ -52,6 +52,8 @@ def discover_planar_repeats(output, frames=24, maximum_planes=8, maximum_records
             h, w = mask.shape
             atlases.append({"world": world, "mask": mask, "rgb": np.zeros((h, w, 3), np.float32),
                             "quality": np.zeros((h, w), np.float32), "view": np.full((h, w), -1, int)})
+            if record_render:
+                atlases[-1]["render"] = np.zeros((h, w, 3), np.float32)
     indices = np.unique(np.linspace(0, len(data.train)-1, min(frames, len(data.train))).astype(int))
     views = {}
     for index in indices:
@@ -64,6 +66,7 @@ def discover_planar_repeats(output, frames=24, maximum_planes=8, maximum_records
                 "depth": result["depth"][..., 0].cpu().numpy(),
                 "alpha": result["accumulation"][..., 0].cpu().numpy(), "k": k, "pose": pose}
         views[index] = view
+        rendered = result["rgb"].cpu().numpy() if record_render else None
         for atlas in ([] if atlas_reference else atlases):
             xy, visible = pixel_visible(atlas["world"], k, pose, view["depth"], view["alpha"], view["valid"])
             s = sampling_scale(xy)
@@ -71,6 +74,8 @@ def discover_planar_repeats(output, frames=24, maximum_planes=8, maximum_records
             choose = visible & atlas["mask"] & (quality > atlas["quality"])
             sampled = sample_at(view["image"], xy)
             atlas["rgb"][choose] = sampled[choose]
+            if rendered is not None and choose.any():
+                atlas["render"][choose] = sample_at(rendered, xy[choose])
             atlas["quality"][choose] = quality[choose]
             atlas["view"][choose] = index
         print(f"Plane atlas view {index}; {len(planes)} planes", flush=True)

@@ -37,8 +37,11 @@ def rectify_material_axes(atlas, directions):
     valid = sample_at(atlas["mask"].astype(np.float32), old) > .999
     quality = sample_at(atlas["quality"], old)
     valid &= quality > .08
-    return {"world": points.astype(np.float32), "rgb": sample_at(atlas["rgb"], old),
-            "quality": quality, "mask": valid, "orthogonality_error": float(error.min())}
+    rectified = {"world": points.astype(np.float32), "rgb": sample_at(atlas["rgb"], old),
+                 "quality": quality, "mask": valid, "orthogonality_error": float(error.min())}
+    if "render" in atlas:
+        rectified["render"] = sample_at(atlas["render"], old)
+    return rectified
 
 
 def material_periods(image, support, axis, minimum=12, maximum=None):
@@ -163,7 +166,7 @@ def donor_frequency_agreement(a, b, support):
     return np.clip(smooth(cross)/np.maximum(smooth(total), 1e-12), 0, 1).astype(np.float32)
 
 
-def periodic_tiles(atlas, periods, phase, size=64):
+def periodic_tiles(atlas, periods, phase, size=64, *, keep_detail=False):
     """Sample complete periods at a shared phase; no manually chosen tiles."""
     px, py = periods
     height, width = atlas["mask"].shape
@@ -184,8 +187,20 @@ def periodic_tiles(atlas, periods, phase, size=64):
                 continue
             q = float(np.quantile(sample_at(atlas["quality"], xy)[valid], .25))*min(px, py)/size
             world = origin+xx[..., None]*du+yy[..., None]*dv
-            tiles.append({"rgb": rgb, "world": world.astype(np.float32), "resolution": q,
-                          "origin": [float(x), float(y)], "support": valid})
+            tile = {"rgb": rgb, "world": world.astype(np.float32), "resolution": q,
+                    "origin": [float(x), float(y)], "support": valid}
+            if "render" in atlas:
+                rendered = sample_at(atlas["render"], xy)
+                residual = rgb-rendered
+                detail = residual-cv2.GaussianBlur(residual, (0, 0), 2.)
+                # Limit the influence of one misprojected edge or occluder.
+                error = np.mean(detail[4:-4, 4:-4]**2, axis=-1)
+                tile["texture_error"] = float(np.mean(np.minimum(error, np.quantile(error, .9))))
+                if keep_detail:
+                    tile["photo_detail"] = rgb-cv2.GaussianBlur(rgb, (0, 0), 2.)
+                    tile["render_detail"] = tile["photo_detail"]-detail
+                    tile["mean_rgb"] = rgb[valid].mean(0)
+            tiles.append(tile)
     return tiles
 
 
@@ -284,7 +299,7 @@ def match_material_bank(tiles, maximum_receivers=24):
     pairs, diagnostics = [], []
     for receiver, tile in enumerate(tiles):
         q = tile["resolution"]
-        eligible = [d for d, donor in enumerate(tiles) if donor["resolution"] >= max(.5, 1.5*q)
+        eligible = [d for d, donor in enumerate(tiles) if donor["resolution"] >= max(.5, .9*q)
                     and material_disjoint(tile, donor)]
         if len(eligible) < 2:
             continue
@@ -322,13 +337,18 @@ def match_material_bank(tiles, maximum_receivers=24):
         if not alternatives:
             continue
         second = alternatives[0]
-        band = np.maximum(np.minimum(confidence[first["donor"]], confidence[second["donor"]])-confidence[receiver], 0)
+        detail_band = np.maximum(np.minimum(confidence[first["donor"]], confidence[second["donor"]])
+                                 - confidence[receiver], 0)
+        consensus = detail_band.mean() < .005
+        band = (np.minimum(confidence[first["donor"]], confidence[second["donor"]])
+                if consensus else detail_band)
         support = tile["support"] & np.rot90(tiles[first["donor"]]["support"], first["rotation"])
         support &= np.rot90(tiles[second["donor"]]["support"], second["rotation"])
         agreement = donor_agreement(first["image"], second["image"], band, support)
         row = {"receiver": receiver, "donors": [m["donor"] for m in (first, second)],
                "rotations": [m["rotation"] for m in (first, second)], "agreement": agreement,
-               "band_fraction": float(band.mean()), "score": float(first["score"])}
+               "band_fraction": float(band.mean()), "score": float(first["score"]),
+               "evidence_mode": "equal_resolution_consensus" if consensus else "detail_transfer"}
         if (band.mean() < .005 or agreement["correlation"] < .85 or agreement["local_quartile"] < .5
                 or agreement["active_regions"] < 4 or agreement["detail_std"] < .002):
             diagnostics.append(dict(row, rejected="whole_donors_disagree")); continue
@@ -356,7 +376,104 @@ def match_material_bank(tiles, maximum_receivers=24):
     return selected, diagnostics
 
 
-def discover_cached_materials(cache, output, phase_steps=4, period_tolerance=.03, maximum_receivers=24):
+def recoverable_texture_error(receiver, donor, rotation):
+    """Estimate the repeat's ability to predict the receiver's actual residual."""
+    support = receiver["support"] & np.rot90(donor["support"], rotation)
+    support = support[5:-5, 5:-5]
+    target = receiver["photo_detail"][5:-5, 5:-5][support]
+    baseline = receiver["render_detail"][5:-5, 5:-5][support]
+    if len(target) < 128:
+        return 0.
+    qr = max(receiver["resolution"], .12)
+    qd = max(donor["resolution"], .12)
+    variance = max(0., .25/qr**2-.25/qd**2)
+    texture = np.rot90(donor["photo_detail"], rotation)
+    if variance > .04:
+        texture = cv2.GaussianBlur(texture, (0, 0), min(np.sqrt(variance), 4.))
+    gain = (receiver["mean_rgb"]/np.maximum(donor["mean_rgb"], .03)).clip(.5, 2.)
+    change = texture[5:-5, 5:-5][support]*gain-baseline
+    error = target-baseline
+    # Clip the influence of isolated silhouette errors and exposure changes.
+    strength = np.minimum(1., .035/np.maximum(np.linalg.norm(error, axis=-1), 1e-8))[:, None]
+    dot = float((strength*error*change).sum())
+    norm = float((strength*change**2).sum())
+    blend = np.clip(dot/max(norm, 1e-12), 0., 1.)
+    return float((2*blend*dot-blend**2*norm)/target.size)
+
+
+def material_pair_priority(score, first, second, rotation, proposal_priority):
+    if proposal_priority == "similarity":
+        return score
+    if proposal_priority == "recoverable_error":
+        recoverable = max(recoverable_texture_error(first, second, rotation),
+                          recoverable_texture_error(second, first, -rotation))
+        return recoverable*score**4
+    a, b = first["texture_error"], second["texture_error"]
+    return abs(a-b)*score**4
+
+
+def propose_material_pairs(tiles, neighbors, maximum_pairs, maximum_rotation, *, proposal_priority="similarity"):
+    """Retrieve likely material matches without assigning donor and receiver sides."""
+    if len(tiles) < 2:
+        return []
+    descriptors, frames = [], []
+    for tile in tiles:
+        image = cv2.GaussianBlur(tile["rgb"], (0, 0), 1.6)
+        for turn in range(4):
+            rotated = np.rot90(image, turn)[5:-5, 5:-5]
+            value = cv2.resize(rotated, (16, 16), interpolation=cv2.INTER_AREA).ravel()
+            value -= value.mean()
+            descriptors.append(value/max(np.linalg.norm(value), 1e-8))
+            grid = np.rot90(tile["world"], turn)
+            u, v = grid[0, -1]-grid[0, 0], grid[-1, 0]-grid[0, 0]
+            normal = np.cross(u, v)
+            normal /= np.linalg.norm(normal)
+            u /= np.linalg.norm(u)
+            frames.append(np.stack([u, np.cross(normal, u), normal]).ravel())
+    descriptors, frames = np.asarray(descriptors), np.asarray(frames)
+    min_trace = 1 + 2*np.cos(np.deg2rad(maximum_rotation)) - 1e-5
+    proposals = []
+    for start in range(0, len(tiles), 128):
+        stop = min(len(tiles), start+128)
+        scores = descriptors[4*start:4*stop:4] @ descriptors.T
+        scores[frames[4*start:4*stop:4] @ frames.T < min_trace] = -1
+        for anchor, scores_by_turn in enumerate(scores, start):
+            scores_by_turn = scores_by_turn.reshape(-1, 4)
+            turns = scores_by_turn.argmax(axis=1)
+            scores_by_tile = scores_by_turn[np.arange(len(tiles)), turns]
+            accepted = []
+            for other in np.argsort(-scores_by_tile, kind="stable"):
+                score = float(scores_by_tile[other])
+                if score < .85 or len(accepted) == neighbors:
+                    break
+                if other == anchor or not material_disjoint(tiles[anchor], tiles[other]):
+                    continue
+                if any(not material_disjoint(tiles[other], tiles[previous]) for previous in accepted):
+                    continue
+                accepted.append(other)
+                proposals.append((score, anchor, int(other), int(turns[other])))
+    anchors, seen, selected = {}, set(), []
+    def priority(proposal):
+        score, anchor, other, turn = proposal
+        return material_pair_priority(score, tiles[anchor], tiles[other], turn, proposal_priority)
+
+    for score, anchor, other, turn in sorted(proposals, key=lambda p: (priority(p), p), reverse=True):
+        key = tuple(sorted((anchor, other)))
+        if key in seen:
+            continue
+        if anchor not in anchors and any(not material_disjoint(tiles[anchor], tiles[i]) for i in anchors):
+            continue
+        anchors[anchor] = True
+        seen.add(key)
+        selected.append((score, anchor, other, turn))
+        if len(selected) >= maximum_pairs:
+            break
+    return selected
+
+
+def discover_cached_materials(cache, output, phase_steps=4, period_tolerance=.03, maximum_receivers=24,
+                              *, maximum_proposals=None, proposal_neighbors=4, maximum_rotation=15,
+                              proposal_priority="similarity"):
     """Run whole-pattern discovery on every cached plane, without chosen tiles."""
     from pathlib import Path
 
@@ -391,7 +508,7 @@ def discover_cached_materials(cache, output, phase_steps=4, period_tolerance=.03
     for hypothesis in sorted(hypotheses, key=lambda h: h["period"]):
         if not any(abs(hypothesis["period"]/p-1) < period_tolerance for p in periods):
             periods.append(hypothesis["period"])
-    proposals, predictions = {}, []
+    proposals, predictions, shortlist = {}, [], []
     for period in periods:
         tiles = []
         for identifier, atlas in aligned.items():
@@ -399,8 +516,17 @@ def discover_cached_materials(cache, output, phase_steps=4, period_tolerance=.03
             step = np.linalg.norm(world[0, -1]-world[0, 0])/(world.shape[1]-1)
             for phase_y in np.arange(phase_steps)/phase_steps:
                 for phase_x in np.arange(phase_steps)/phase_steps:
-                    sampled = periodic_tiles(atlas, [period/step]*2, [phase_x, phase_y])
+                    sampled = periodic_tiles(atlas, [period/step]*2, [phase_x, phase_y],
+                                             keep_detail=proposal_priority == "recoverable_error")
                     tiles.extend(dict(t, plane=identifier, phase=[float(phase_x), float(phase_y)]) for t in sampled)
+        if maximum_proposals is not None:
+            matches = propose_material_pairs(tiles, proposal_neighbors, maximum_proposals, maximum_rotation,
+                                             proposal_priority=proposal_priority)
+            shortlist.extend((score, period, tiles[anchor], tiles[other], turn)
+                             for score, anchor, other, turn in matches)
+            proposals[str(period)] = {"tiles": len(tiles), "proposals": len(matches)}
+            print(f"Material proposals at period {period:.6f}: {len(tiles)} tiles, {len(matches)} pairs", flush=True)
+            continue
         pairs, rejected = match_material_bank(tiles, maximum_receivers=maximum_receivers)
         proposals[str(period)] = {"tiles": len(tiles), "pairs": pairs, "diagnostics": rejected}
         for pair in pairs:
@@ -410,6 +536,24 @@ def discover_cached_materials(cache, output, phase_steps=4, period_tolerance=.03
         print(f"Cross-plane material period {period:.6f}: {len(tiles)} tiles, {len(pairs)} receivers", flush=True)
     predictions.sort(key=lambda p: -p["pair"]["band_fraction"]*p["pair"]["agreement"]["detail_std"])
     selected, records = [], []
+    if maximum_proposals is not None:
+        def priority(proposal):
+            score, _, first, second, turn = proposal
+            return material_pair_priority(score, first, second, turn, proposal_priority)
+
+        for proposal in sorted(shortlist, key=priority, reverse=True)[:maximum_proposals]:
+            score, period, first, second, turn = proposal
+            grid = np.rot90(second["world"], turn)
+            support = first["support"] & np.rot90(second["support"], turn)
+            filename = f"proposal-{len(records):02d}-support.png"
+            cv2.imwrite(str(output/filename), support.astype(np.uint8)*255)
+            grids = np.asarray([first["world"], grid])
+            records.append({"id": len(records), "train_index": None, "kind": "material_proposal",
+                            "proposal": {"score": score, "priority": priority(proposal), "period": period,
+                                         "planes": [first["plane"], second["plane"]],
+                                         "atlas_texture_errors": [tile.get("texture_error") for tile in (first, second)]},
+                            "world_quads": grids[:, [0, 0, -1, -1], [0, -1, -1, 0]].tolist(),
+                            "support_file": filename})
     for prediction in predictions:
         receiver, donors, pair = prediction["receiver"], prediction["donors"], prediction["pair"]
         if any(not material_disjoint(receiver, previous["receiver"]) for previous in selected):
@@ -433,6 +577,7 @@ def discover_cached_materials(cache, output, phase_steps=4, period_tolerance=.03
             break
     write_json(output/"surface_matches.json", {
         "verified": records, "diagnostics": diagnostics, "hypotheses": proposals,
-        "protocol": "All cached training-only planes and supported periods; phase-bank matching across planes; "
-                    "two spatially distinct donors; full-view visibility and consensus still require observation audit."})
+        "protocol": ("Bounded training-atlas descriptor proposals. The full-view audit verifies direction and texture."
+                     if maximum_proposals is not None else
+                     "Training atlas matching with two spatially distinct donors.")})
     return {"output": str(output), "periods": periods, "records": len(records)}

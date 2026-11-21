@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import cv2
 import numpy as np
@@ -92,6 +93,9 @@ class PriorScene:
         batch = cached[index]
         image = batch["image"].to(self.device)
         image = image.float()/255 if image.dtype == torch.uint8 else image.float()
+        if image.ndim != 3 or image.shape[-1] < 3:
+            raise ValueError("Texture refinement requires RGB or RGBA training images")
+        image = image[..., :3]
         valid = batch.get("mask")
         valid = torch.ones_like(image[..., :1]) if valid is None else valid.to(self.device).float()
         if valid.ndim == 2:
@@ -119,7 +123,7 @@ def sampling_scale(xy):
 
 
 def audit_observations(output, scene=None, source_run=None, reference=None, size=128,
-                       reference_path=None, local_depth_tolerance=None, data=None):
+                       reference_path=None, local_depth_tolerance=None, data=None, *, return_observations=False):
     output = Path(output)
     if output.exists():
         raise FileExistsError(output)
@@ -176,8 +180,9 @@ def audit_observations(output, scene=None, source_run=None, reference=None, size
                 factor = abs((plane["center"]-pose[:3, 3])@plane["normal"])/np.maximum(abs(z), 1e-8)
                 normal_errors[index, pair, side] = (sample_at(view["depth"], xy)-z)*factor
                 visible &= base_support[pair]
-                images[index, pair, side] = sample_at(original, xy)
-                renders[index, pair, side] = sample_at(predicted, xy)
+                if visible.any():
+                    images[index, pair, side] = sample_at(original, xy)
+                    renders[index, pair, side] = sample_at(predicted, xy)
                 valid_samples[index, pair, side] = visible
                 coverage[index, pair, side] = visible.sum()/max(base_support[pair].sum(), 1)
                 s = sampling_scale(xy)
@@ -204,15 +209,21 @@ def audit_observations(output, scene=None, source_run=None, reference=None, size
                            cv2.cvtColor((images[index, pair, side]*255).astype(np.uint8), cv2.COLOR_RGB2BGR))
         row["global_donor_resolution_advantage"] = best[0]/max(best[1], 1e-8)
         rows.append(row)
-    np.savez_compressed(output/"observations.npz", images=images, renders=renders,
-                        visible=valid_samples, scales=scales, coverage=coverage, world=world,
-                        base_support=base_support,
-                        normal_errors=normal_errors,
+    observations = dict(images=images, renders=renders, visible=valid_samples, scales=scales,
+                        coverage=coverage, world=world, base_support=base_support, normal_errors=normal_errors,
                         intrinsics=np.asarray(intrinsics), poses=np.asarray(poses))
+    # NPZ members are ordinary NPY arrays. Level 1 keeps sparse arrays compact
+    # while shortening the CPU-only part of the audit on the GPU worker.
+    with ZipFile(output/"observations.npz", "w", compression=ZIP_DEFLATED, compresslevel=1) as archive:
+        for key, value in observations.items():
+            with archive.open(f"{key}.npy", "w", force_zip64=True) as member:
+                np.lib.format.write_array(member, value, allow_pickle=False)
     write_json(output/"audit.json", {"scene": scene, "source_run": source_run,
                "reference": str(reference_dir), "training_views": n, "chart_size": size, "pairs": rows,
                "local_depth_tolerance": local_depth_tolerance,
                "protocol": "Training images only; validation/test RGB not read by audit."})
+    if return_observations:
+        return observations
     return {"output": str(output), "training_views": n, "pairs": rows}
 
 

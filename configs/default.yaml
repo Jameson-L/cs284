@@ -7,6 +7,7 @@ texture:
   method: shared_material
   compare_methods: [independent_template]
   maximum_matches: 32
+  proposal_neighbors: 4
   atlas_frames: 32
   maximum_planes: 8
   atlas_size: 896
@@ -14,6 +15,7 @@ texture:
   period_tolerance: 0.03
   chart_size: 96
   ownership_views: 4
+  ownership_candidates: 4
   minimum_ownership: 0.95
   minimum_seen_views: 2
   minimum_primitives: 32
@@ -22,6 +24,8 @@ texture:
   maximum_gaussian_size: 0.3
   minimum_opacity: 0.03
   maximum_instance_rotation: 15.0
+  detail_donor_ratio: 1.5
+  equal_resolution_consensus: false
   on_no_match: skip
   iterations: 2000
   warmup: 200

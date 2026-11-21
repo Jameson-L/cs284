@@ -8,7 +8,10 @@ import yaml
 
 TEXTURE_METHODS = (
     "independent_template", "shared_material", "shared_template", "shared_color",
-    "donor_basis_self_color",
+    "donor_basis_self_color", "donor_detail_residual",
+    "donor_projected_fit", "receiver_color_fit", "donor_projected_delta",
+    "donor_native_fit", "receiver_native_fit", "donor_layout_residual", "shifted_layout_residual",
+    "receiver_layout_residual", "donor_material_residual",
 )
 
 
@@ -37,6 +40,10 @@ class TextureConfig:
     method: str = "shared_material"
     compare_methods: list[str] = field(default_factory=list)
     maximum_matches: int = 32
+    proposal_neighbors: int = 4
+    proposal_priority: str = "similarity"
+    native_texture_model: str = "sampled"
+    native_bake_basis: str = "existing"
     atlas_frames: int = 32
     maximum_planes: int = 8
     atlas_size: int = 896
@@ -44,6 +51,7 @@ class TextureConfig:
     period_tolerance: float = .03
     chart_size: int = 96
     ownership_views: int = 4
+    ownership_candidates: int = 4
     minimum_ownership: float = .95
     minimum_seen_views: int = 2
     minimum_primitives: int = 32
@@ -52,6 +60,8 @@ class TextureConfig:
     maximum_gaussian_size: float = .3
     minimum_opacity: float = .03
     maximum_instance_rotation: float = 15.
+    detail_donor_ratio: float = 1.5
+    equal_resolution_consensus: bool = False
     on_no_match: str = "skip"
     iterations: int = 2000
     warmup: int = 200
@@ -88,8 +98,24 @@ class TextureConfig:
             raise ValueError(f"Choose distinct texture methods from {TEXTURE_METHODS}")
         if self.on_no_match not in {"skip", "error"}:
             raise ValueError("texture.on_no_match must be skip or error")
+        if self.equal_resolution_consensus and set(methods) & {
+                "donor_detail_residual", "donor_projected_fit", "receiver_color_fit", "donor_projected_delta",
+                "donor_native_fit", "receiver_native_fit", "donor_layout_residual", "shifted_layout_residual",
+                "receiver_layout_residual", "donor_material_residual"}:
+            raise ValueError("Donor residual and native fits require a strict donor-detail match")
+        if self.proposal_priority not in {"similarity", "texture_error", "recoverable_error"}:
+            raise ValueError("texture.proposal_priority must be similarity, texture_error or recoverable_error")
+        if self.native_texture_model not in {"sampled", "borrowed_lattice", "native_texels"}:
+            raise ValueError("texture.native_texture_model must be sampled, borrowed_lattice or native_texels")
+        if self.native_bake_basis not in {"existing", "surface"}:
+            raise ValueError("texture.native_bake_basis must be existing or surface")
+        if self.native_texture_model == "native_texels" and self.native_bake_basis == "surface":
+            raise ValueError("Native texel fitting uses the existing bake basis")
+        if self.equal_resolution_consensus and self.proposal_priority != "similarity":
+            raise ValueError("Texture-error ranking requires strict donor-detail matching")
         integers = (
-            "maximum_matches", "atlas_frames", "maximum_planes", "atlas_size", "period_phase_steps",
+            "maximum_matches", "proposal_neighbors", "ownership_candidates", "atlas_frames",
+            "maximum_planes", "atlas_size", "period_phase_steps",
             "chart_size", "ownership_views", "minimum_seen_views", "minimum_primitives",
             "maximum_template_gaussians", "iterations", "warmup", "seed", "unfreeze_ramp",
         )
@@ -97,6 +123,7 @@ class TextureConfig:
                for key in integers):
             raise TypeError("Texture counts, steps and seed must be integers")
         if not (2 <= self.maximum_matches <= 32 and 2 <= self.atlas_frames <= 300
+                and 1 <= self.proposal_neighbors <= 16 and 1 <= self.ownership_candidates <= 32
                 and 2 <= self.maximum_planes <= 16 and 128 <= self.atlas_size <= 1024
                 and 1 <= self.period_phase_steps <= 8 and 32 <= self.chart_size <= 128
                 and 2 <= self.ownership_views <= 8 and 2 <= self.minimum_seen_views <= self.ownership_views
@@ -110,7 +137,8 @@ class TextureConfig:
             raise ValueError("Texture numeric settings must be finite")
         if not (0 < self.period_tolerance <= .15 and .5 <= self.minimum_ownership <= 1
                 and 0 < self.minimum_opacity < 1 and 0 < self.final_lr_factor <= 1
-                and 0 <= self.maximum_instance_rotation <= 15 and self.scale_limit >= 1):
+                and 0 <= self.maximum_instance_rotation <= 15 and self.scale_limit >= 1
+                and 1 <= self.detail_donor_ratio <= 4):
             raise ValueError("Invalid texture confidence or parameter bounds")
         positive = ("local_depth_tolerance", "maximum_gaussian_size", "scale_limit")
         nonnegative = (
@@ -121,8 +149,8 @@ class TextureConfig:
         )
         if any(getattr(self, key) <= 0 for key in positive) or any(getattr(self, key) < 0 for key in nonnegative):
             raise ValueError("Invalid texture bounds, learning rates, or regularization")
-        if not isinstance(self.decay, bool):
-            raise TypeError("texture.decay must be true or false")
+        if not isinstance(self.decay, bool) or not isinstance(self.equal_resolution_consensus, bool):
+            raise TypeError("texture.decay and texture.equal_resolution_consensus must be true or false")
         return self
 
 

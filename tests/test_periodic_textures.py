@@ -6,6 +6,8 @@ from gamesplat.periodic_textures import (
     donor_frequency_agreement,
     match_material_bank,
     material_periods,
+    propose_material_pairs,
+    recoverable_texture_error,
     rectify_material_axes,
     shared_scene_period,
     whole_material_proposals,
@@ -143,3 +145,54 @@ def test_bank_matches_separate_surfaces_and_rejects_duplicate_phase_evidence():
     tiles[2]["world"] = tiles[1]["world"].copy()
     pairs, _ = match_material_bank(tiles)
     assert not pairs
+
+
+def test_bank_accepts_equal_resolution_repeat_consensus():
+    rng = np.random.default_rng(90)
+    y, x = np.mgrid[:64, :64]
+    texture = cv2.GaussianBlur(rng.uniform(.2, .8, (64, 64, 3)).astype(np.float32), (0, 0), 1)
+    world = np.stack([x/64, y/64, x*0], -1).astype(np.float32)
+    tiles = [{"rgb": texture, "world": world+[0, 0, z], "resolution": .8,
+              "support": np.ones((64, 64), bool), "plane": i}
+             for i, z in enumerate((0, 2, 4))]
+    pairs, diagnostics = match_material_bank(tiles)
+    assert pairs and not diagnostics
+    assert pairs[0]["evidence_mode"] == "equal_resolution_consensus"
+
+
+def test_proposals_retain_equal_atlas_scales_for_full_view_direction_check():
+    rng = np.random.default_rng(91)
+    y, x = np.mgrid[:64, :64]
+    world = np.stack([x/64, y/64, x*0], -1).astype(np.float32)
+    texture = cv2.resize(rng.random((16, 16, 3), dtype=np.float32), (64, 64))
+    tiles = [{"rgb": texture, "world": world+[0, 0, z], "resolution": .8}
+             for z in (0, 0, 2)]
+    pairs = propose_material_pairs(tiles, neighbors=1, maximum_pairs=1, maximum_rotation=15)
+    assert len(pairs) == 1
+    _, first, second, rotation = pairs[0]
+    assert 2 in (first, second)
+    assert rotation == 0
+
+
+def test_texture_error_prioritizes_the_poorly_reconstructed_repeat():
+    rng = np.random.default_rng(92)
+    y, x = np.mgrid[:64, :64]
+    world = np.stack([x/64, y/64, x*0], -1).astype(np.float32)
+    texture = cv2.resize(rng.random((16, 16, 3), dtype=np.float32), (64, 64))
+    tiles = [{"rgb": texture, "world": world+[0, 0, z], "texture_error": error}
+             for z, error in enumerate((.01, .001, .001))]
+    pairs = propose_material_pairs(tiles, neighbors=2, maximum_pairs=1, maximum_rotation=15,
+                                   proposal_priority="texture_error")
+    _, first, second, _ = pairs[0]
+    assert 0 in (first, second)
+
+
+def test_recoverable_error_prefers_donor_signal_consistent_with_missing_detail():
+    rng = np.random.default_rng(103)
+    donor_detail = rng.normal(0, .018, (64, 64, 3)).astype(np.float32)
+    metadata = {"resolution": 1., "support": np.ones((64, 64), bool), "mean_rgb": np.full(3, .5)}
+    receiver = {**metadata, "photo_detail": donor_detail, "render_detail": donor_detail*.5}
+    same = {**metadata, "photo_detail": np.rot90(donor_detail, 1)}
+    wrong = {**metadata, "photo_detail": np.roll(donor_detail, 5, axis=1)}
+    assert recoverable_texture_error(receiver, same, 3) > .00005
+    assert recoverable_texture_error(receiver, wrong, 0) == 0.
