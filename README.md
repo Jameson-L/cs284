@@ -77,5 +77,3 @@ baseline for the configured refinement budget.
 - Scoring writes `validation.json` and, with a separate declared test split,
   `test.json`. Each file reports full-frame PSNR, PSNR over the shared region
   covered by all receiving patches, and scores for each method's region.
-
-[Experiment findings and recovery paths](findings.md).

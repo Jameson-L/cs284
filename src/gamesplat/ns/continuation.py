@@ -4,6 +4,7 @@ import sys
 
 import numpy as np
 import torch
+import yaml
 
 from gamesplat.config import Config, TrainConfig
 from gamesplat.gaussian_ply import write_gaussian_ply
@@ -20,6 +21,16 @@ def gaussian_prefix(pipeline):
 def gaussian_values(pipeline):
     prefix = gaussian_prefix(pipeline)
     return {key[len(prefix):]: tensor.numpy() for key, tensor in pipeline.items() if key.startswith(prefix)}
+
+
+def set_render_checkpoint(config_path, checkpoint, step):
+    """Point the generated Nerfstudio config at the finished checkpoint."""
+    config = yaml.unsafe_load(config_path.read_text())
+    config.load_dir = checkpoint.parent
+    config.load_step = step
+    pending = config_path.with_suffix(".tmp")
+    pending.write_text(yaml.dump(config))
+    pending.replace(config_path)
 
 
 def seed_checkpoint(state, additions):
@@ -88,6 +99,7 @@ def continue_splatfacto(dataset, manifest, source, output, steps, additions=None
 
     ply = output / "splat.ply"
     write_gaussian_ply(ply, values)
+    set_render_checkpoint(config, checkpoint, final_step)
     effective_source_hash = source_hash
     if additions is not None:
         effective_source_hash = file_sha256(input_path)
