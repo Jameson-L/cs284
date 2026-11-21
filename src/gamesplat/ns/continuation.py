@@ -5,7 +5,7 @@ import sys
 import numpy as np
 import torch
 
-from gamesplat.config import config_from_dict
+from gamesplat.config import Config, TrainConfig
 from gamesplat.gaussian_ply import write_gaussian_ply
 from gamesplat.io import run
 from gamesplat.pipeline import training_command
@@ -15,6 +15,11 @@ from gamesplat.texture import file_sha256
 def gaussian_prefix(pipeline):
     (prefix,) = (key[: -len("means")] for key in pipeline if key.endswith("gauss_params.means"))
     return prefix
+
+
+def gaussian_values(pipeline):
+    prefix = gaussian_prefix(pipeline)
+    return {key[len(prefix):]: tensor.numpy() for key, tensor in pipeline.items() if key.startswith(prefix)}
 
 
 def seed_checkpoint(state, additions):
@@ -48,14 +53,10 @@ def continue_splatfacto(dataset, manifest, source, output, steps, additions=None
         torch.save(state, input_path)
         del state
 
-    # Only the training section affects a continuation. Historical texture
-    # settings in a completed run can outlive the corresponding fitter.
-    cfg = config_from_dict({"train": manifest.get("configuration", {}).get("train", {})})
-    cfg.train.iterations = steps
+    train_settings = manifest.get("configuration", {}).get("train", {})
+    train = TrainConfig(iterations=steps, seed=train_settings.get("seed", TrainConfig.seed))
+    cfg = Config(train=train.validate())
     args = training_command(dataset, output, cfg)[1:]
-    args[args.index("--pipeline.model.camera-optimizer.mode") + 1] = manifest.get(
-        "camera_optimizer_mode", "off"
-    )
     command = [
         sys.executable,
         "-m",
@@ -78,11 +79,7 @@ def continue_splatfacto(dataset, manifest, source, output, steps, additions=None
     prefix = gaussian_prefix(saved["pipeline"])
     if saved["step"] != final_step or not saved["optimizers"] or not saved["schedulers"]:
         raise ValueError("Continuation failed to save the final optimizer and scheduler state")
-    values = {
-        key[len(prefix) :]: tensor.numpy()
-        for key, tensor in saved["pipeline"].items()
-        if key.startswith(prefix)
-    }
+    values = gaussian_values(saved["pipeline"])
     if any(
         np.array_equal(values[field], original["pipeline"][prefix + field].numpy())
         for field in ("means", "features_dc")

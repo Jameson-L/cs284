@@ -10,20 +10,18 @@ import numpy as np
 class Features:
     xy: np.ndarray
     descriptors: np.ndarray
-    scale: np.ndarray
 
 
 def extract(gray, detector, mask=None):
     keypoints, descriptors = detector.detectAndCompute(gray, mask)
     if descriptors is None:
         return Features(
-            np.empty((0, 2), np.float32), np.empty((0, 128), np.float32), np.empty(0, np.float32)
+            np.empty((0, 2), np.float32), np.empty((0, 128), np.float32)
         )
     xy = np.asarray([point.pt for point in keypoints], np.float32) + 0.5
-    scale = np.array([point.size for point in keypoints], np.float32)
     descriptors /= np.maximum(descriptors.sum(axis=1, keepdims=True), 1e-6)
     np.sqrt(descriptors, out=descriptors)
-    return Features(xy, descriptors, scale)
+    return Features(xy, descriptors)
 
 
 def skew(point):
@@ -127,7 +125,7 @@ def fit_track(xy, poses, intrinsics, max_error=2.2, min_angle=1.25):
                 sampling = np.sqrt(intrinsics[:, 0, 0] * intrinsics[:, 1, 1]) / np.maximum(
                     depth, 1e-8
                 )
-                return point, mask, errors[mask], sampling[mask]
+                return point, mask, sampling[mask]
             mask = keep
         else:
             worst = np.where(mask, errors, -1).argmax()
@@ -179,7 +177,7 @@ def track_features(features, poses, intrinsics, graph, max_distance=2.0):
     starts = np.r_[0, np.cumsum([len(item.xy) for item in features])]
     frame_of = np.repeat(np.arange(len(features)), np.diff(starts))
     if len(frame_of) == 0:
-        return [], {"observations": 0, "links": 0, "track_components": 0}
+        return []
     parent = np.arange(len(frame_of), dtype=np.int32)
     lengths = np.ones(len(frame_of), dtype=np.int32)
     frames_by_root = {}
@@ -247,16 +245,12 @@ def track_features(features, poses, intrinsics, graph, max_distance=2.0):
         fitted = fit_track(xy[members], poses[frames], intrinsics[frames])
         if fitted is None:
             continue
-        point, mask, errors, sampling = fitted
+        point, mask, sampling = fitted
         members, frames = members[mask], frames[mask]
         descriptor = descriptors[members].mean(0)
         descriptor /= max(np.linalg.norm(descriptor), 1e-8)
-        tracks.append((point, descriptor, frames, xy[members], sampling, errors))
-    return tracks, {
-        "observations": len(frame_of),
-        "links": len(edges),
-        "track_components": len(components),
-    }
+        tracks.append((point, descriptor, frames, sampling))
+    return tracks
 
 
 def pack_tracks(tracks, discovery_frames):
@@ -269,7 +263,5 @@ def pack_tracks(tracks, discovery_frames):
         "views": np.concatenate([discovery_frames[row[2]] for row in tracks])
         if tracks
         else np.zeros(0, int),
-        "pixels": np.concatenate([row[3] for row in tracks]) if tracks else np.zeros((0, 2)),
-        "sampling": np.concatenate([row[4] for row in tracks]) if tracks else np.zeros(0),
-        "reprojection_error": np.concatenate([row[5] for row in tracks]) if tracks else np.zeros(0),
+        "sampling": np.concatenate([row[3] for row in tracks]) if tracks else np.zeros(0),
     }

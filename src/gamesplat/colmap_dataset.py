@@ -1,6 +1,5 @@
 """Convert an undistorted COLMAP text model into Nerfstudio training metadata."""
 
-import json
 from pathlib import Path
 
 import numpy as np

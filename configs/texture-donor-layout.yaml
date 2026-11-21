@@ -1,6 +1,0 @@
-texture:
-  method: donor_layout_residual
-  compare_methods: [shifted_layout_residual, receiver_layout_residual]
-  proposal_priority: recoverable_error
-  ownership_candidates: 8
-  iterations: 550

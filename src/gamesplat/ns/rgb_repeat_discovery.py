@@ -36,10 +36,7 @@ def discover_rgb_repeats(data, maximum_frames):
     intrinsics[:, 0, 0], intrinsics[:, 1, 1], intrinsics[:, 0, 2], intrinsics[:, 1, 2] = (
         camera_settings.T
     )
-    if data.model.camera_optimizer.config.mode == "off":
-        poses = cameras.camera_to_worlds.numpy().astype(np.float64)
-    else:
-        poses = np.asarray([data.calibration(i)[1] for i in range(len(files))], dtype=np.float64)
+    poses = cameras.camera_to_worlds.numpy().astype(np.float64)
     poses[:, :, 1:3] *= -1
     distortion = cameras.distortion_params
     if distortion is not None and distortion.abs().max().item() > 1e-8:
@@ -106,13 +103,12 @@ def discover_rgb_repeats(data, maximum_frames):
                 mask = cv2.resize(mask, gray.shape[::-1], interpolation=cv2.INTER_NEAREST)
         points = extract(gray, cv2.SIFT_create(nfeatures=1700, contrastThreshold=0.018), mask)
         points.xy /= scale
-        points.scale /= scale
         return points
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         features = list(pool.map(read_features, discovery_frames))
     print(f"Extracted RGB features from {len(features)} discovery frames", flush=True)
-    tracks, _ = track_features(
+    tracks = track_features(
         features,
         poses[discovery_frames],
         intrinsics[discovery_frames],
@@ -127,7 +123,6 @@ def discover_rgb_repeats(data, maximum_frames):
         training_names=np.asarray(names),
         poses=poses,
         intrinsics=intrinsics,
-        discovery_frames=discovery_frames,
         development_frames=development_frames,
         widths=widths,
         heights=heights,

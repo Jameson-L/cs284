@@ -9,10 +9,6 @@ from pathlib import Path
 from .io import write_json
 
 
-class NoTextureCandidates(ValueError):
-    """Expected abstention when training evidence cannot support a transfer."""
-
-
 def file_sha256(path):
     digest = hashlib.sha256()
     with Path(path).open("rb") as stream:
@@ -31,53 +27,41 @@ def resolve_manifest_path(run_dir, value):
     raise FileNotFoundError(f"Source run path does not exist: {value}")
 
 
-def active_texture(run_dir):
-    """Return an explicitly activated derived artifact, bound to its source run."""
-    run_dir = Path(run_dir)
-    pointer = run_dir/"texture.json"
-    if not pointer.exists():
-        return None
-    report = json.loads(Path(json.loads(pointer.read_text())["report_path"]).read_text())
-    if report["status"] not in {"complete", "skipped"}:
-        raise ValueError("Texture refinement has not completed")
-    if report["source_manifest_sha256"] != file_sha256(run_dir/"run.json"):
-        raise ValueError("Active texture artifact belongs to a different source checkpoint/run manifest")
-    if not Path(report["ply_path"]).is_file():
-        raise FileNotFoundError("Active texture PLY is missing")
-    return report
-
-
-def run_texture(run_dir, cfg, output=None, *, evidence_from=None):
-    """Refine one completed Gaussian run and activate its selected method."""
+def run_texture(run_dir, cfg, output=None):
+    """Compare the configured texture methods on one completed baseline."""
+    if cfg is None or not cfg.methods:
+        raise ValueError("Select at least one method in texture.methods")
     cfg.validate()
     run_dir = Path(run_dir).resolve()
     manifest_path = run_dir/"run.json"
     manifest = json.loads(manifest_path.read_text())
     if manifest.get("status") != "complete":
         raise ValueError("Texture refinement requires a completed source reconstruction")
-    output = Path(output).resolve() if output is not None else run_dir/"texture"/cfg.texture.method
+    output = Path(output).resolve() if output is not None else run_dir / "texture" / "-".join(cfg.methods)
     output.mkdir(parents=True, exist_ok=False)
     report_path = output/"report.json"
-    report = {"status": "running", "method": cfg.texture.method, "configuration": asdict(cfg.texture),
+    report = {"status": "running", "configuration": asdict(cfg),
               "source_run_dir": str(run_dir), "source_manifest_sha256": file_sha256(manifest_path),
               "output": str(output), "report_path": str(report_path)}
     write_json(report_path, report)
     start = time.monotonic()
     try:
-        from .ns.texture_refine import refine_texture
+        from .ns.rgb_repeat import refine_rgb_texture
+        from .pipeline import render_flythrough
 
-        kwargs = {"evidence_from": Path(evidence_from)} if evidence_from is not None else {}
-        report.update(refine_texture(run_dir, output, cfg.texture, **kwargs))
-        if report["status"] == "complete":
-            from .ns.texture_validation import evaluate_texture_validation
+        fit_report, regions = refine_rgb_texture(run_dir, manifest, output, cfg)
+        report.update(fit_report)
+        complete = {method: fit for method, fit in report["methods"].items() if fit["status"] == "complete"}
+        for method, fit in complete.items():
+            fit["flythrough_path"] = str(render_flythrough(Path(fit["config_path"]), output / method))
+        if complete:
+            from .ns.texture_validation import score_texture
 
-            report["validation"] = evaluate_texture_validation(run_dir, report, persist=False)
-            report["validation_views_evaluated"] = True
+            report["scores"] = score_texture(run_dir, output, complete, report["control"], regions)
         if report["source_manifest_sha256"] != file_sha256(manifest_path):
             raise RuntimeError("Source run changed during texture refinement")
-        report["elapsed_seconds"] = time.monotonic()-start
+        report.update(status="complete" if complete else "skipped", elapsed_seconds=time.monotonic()-start)
         write_json(report_path, report)
-        write_json(run_dir/"texture.json", {"report_path": str(report_path)})
     except Exception as exc:
         report.update(status="failed", error=f"{type(exc).__name__}: {exc}",
                       elapsed_seconds=time.monotonic()-start)

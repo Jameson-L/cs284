@@ -7,6 +7,7 @@ import modal
 
 from gamesplat.config import config_from_dict, load_config
 from gamesplat.pipeline import _require_colmap_dataset, run_workflow, safe_name
+from gamesplat.texture import run_texture
 
 ROOT = Path(__file__).resolve().parent
 MOUNT = Path("/data")
@@ -29,10 +30,9 @@ gpu_image = (
 
 @app.function(image=gpu_image, volumes={str(MOUNT): volume}, gpu="L4", cpu=8, memory=32768,
               timeout=14400, max_containers=1)
-def texture_workflow(scene: str, run_id: str, config: dict, texture_output: str = "", evidence_from: str = ""):
+def workflow(action: str, scene: str, run_id: str, config: dict, texture_output: str = ""):
     import os
     import torch
-    from gamesplat.texture import run_texture
 
     volume.reload()
     major, minor = torch.cuda.get_device_capability()
@@ -42,82 +42,38 @@ def texture_workflow(scene: str, run_id: str, config: dict, texture_output: str 
     dataset = MOUNT / "scenes" / safe_name(scene)
     run_dir = MOUNT / "runs" / safe_name(scene) / safe_name(run_id)
     try:
-        if texture_output:
-            evidence = run_dir / "texture" / safe_name(evidence_from) if evidence_from else None
-            report = run_texture(run_dir, cfg, run_dir / "texture" / safe_name(texture_output), evidence_from=evidence)
-            return {**{key: report.get(key) for key in ("status", "reason", "output", "elapsed_seconds")},
-                    "metrics": report.get("validation", {}).get("summary")}
+        if action == "texture":
+            output = run_dir / "texture" / safe_name(texture_output) if texture_output else None
+            return run_texture(run_dir, cfg.texture, output)
         return run_workflow(dataset, run_dir, cfg)
     finally:
         volume.commit()
 
 
-@app.function(image=gpu_image, volumes={str(MOUNT): volume}, gpu="L4", cpu=8, memory=32768,
-              timeout=14400, max_containers=1)
-def artifact(action: str, scene: str, run_id: str, camera_file: str = "", baseline: bool = False,
-             texture_output: str = ""):
-    import os
-    import torch
-
-    from gamesplat.pipeline import produce_artifact
-
-    volume.reload()
-    major, minor = torch.cuda.get_device_capability()
-    os.environ["TORCH_CUDA_ARCH_LIST"] = f"{major}.{minor}"
-    os.environ["TORCH_EXTENSIONS_DIR"] = f"/data/cache/torch_extensions/{major}.{minor}"
-    run_dir = MOUNT / "runs" / safe_name(scene) / safe_name(run_id)
-    try:
-        if action == "texture-test":
-            from gamesplat.ns.texture_validation import evaluate_texture_validation
-            from gamesplat.texture import file_sha256
-
-            report = None
-            if texture_output:
-                output = run_dir / "texture" / safe_name(texture_output)
-                report = json.loads((output / "report.json").read_text())
-                if (Path(report["output"]).resolve() != output.resolve()
-                        or report["source_manifest_sha256"] != file_sha256(run_dir / "run.json")):
-                    raise ValueError("The saved texture result belongs to another source run")
-            result = evaluate_texture_validation(run_dir, report, split="test")
-            return {"action": action, "views": len(result["filenames"]), "metrics": result["summary"]}
-        return produce_artifact(action, run_dir, Path(camera_file) if camera_file else None, baseline=baseline)
-    finally:
-        volume.commit()
-
-
 @app.local_entrypoint()
-def main(action: str, scene: str = "scene", run_id: str = "texture", config: str = "configs/default.yaml",
-         dataset: str = "", camera_path: str = "", baseline: bool = False, texture_output: str = "",
-         evidence_from: str = "", gpu: str = ""):
-    """Actions: upload, run, texture, evaluate, texture-test, render, export."""
+def main(action: str = "run", scene: str = "scene", run_id: str = "first", config: str = "",
+         dataset: str = "", texture_output: str = "", gpu: str = ""):
+    """Actions: upload, run, texture."""
     safe_name(scene)
     safe_name(run_id)
-    if baseline and action not in {"evaluate", "render", "export"}:
-        raise ValueError("--baseline is only valid for evaluate, render, or export")
     if action == "upload":
-        local = Path(dataset)
-        _require_colmap_dataset(local)
+        if not dataset:
+            raise ValueError("--dataset is required for upload")
+        local = _require_colmap_dataset(Path(dataset))
         with volume.batch_upload(force=False) as batch:
             batch.put_directory(local, f"/scenes/{scene}")
         result = {"uploaded": f"/scenes/{scene}"}
     elif action in {"run", "texture"}:
-        cfg = load_config(Path(config))
-        output = safe_name(texture_output or cfg.texture.method) if action == "texture" else ""
-        function = texture_workflow.with_options(gpu=gpu) if gpu else texture_workflow
-        result = {"function_call_id": function.spawn(scene, run_id, cfg.to_dict(), output, evidence_from).object_id,
-                  "scene": scene, "run_id": run_id, "status": "submitted"}
-    elif action in {"evaluate", "texture-test", "render", "export"}:
-        remote_camera = ""
-        if camera_path:
-            if action != "render":
-                raise ValueError("--camera-path is only valid for render")
-            remote_camera = f"/uploads/{safe_name(run_id)}-camera.json"
-            with volume.batch_upload() as batch:
-                batch.put_file(Path(camera_path), remote_camera)
-        function = artifact.with_options(gpu=gpu) if gpu else artifact
-        camera_file = str(MOUNT) + remote_camera if remote_camera else ""
-        call = function.spawn(action, scene, run_id, camera_file, baseline, texture_output)
+        cfg = load_config(Path(config) if config else None)
+        if action == "texture" and (cfg.texture is None or not cfg.texture.methods):
+            raise ValueError("Select at least one method in texture.methods")
+        if texture_output:
+            if action != "texture":
+                raise ValueError("--texture-output is only valid for texture")
+            safe_name(texture_output)
+        function = workflow.with_options(gpu=gpu) if gpu else workflow
+        call = function.spawn(action, scene, run_id, cfg.to_dict(), texture_output)
         result = {"function_call_id": call.object_id, "scene": scene, "run_id": run_id, "status": "submitted"}
     else:
-        raise ValueError("Unknown action; use upload/run/texture/evaluate/texture-test/render/export")
+        raise ValueError("Unknown action; use upload/run/texture")
     print(json.dumps(result, indent=2))

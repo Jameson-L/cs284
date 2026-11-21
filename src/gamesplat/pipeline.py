@@ -4,46 +4,18 @@ import hashlib
 import importlib.metadata
 import json
 import re
-import shutil
 import time
-from collections.abc import Callable
 from pathlib import Path
 
 from .colmap_dataset import prepare_colmap_dataset
 from .config import Config
 from .io import run, write_json
-from .texture import active_texture, run_texture
 
 
 def safe_name(name: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", name):
         raise ValueError("Names must use 1-80 letters/digits/_/-, starting with a letter or digit")
     return name
-
-
-def execute_workflow(stages: list[tuple[str, Callable]], save: Callable,
-                     completed_stages: list[str] | None = None) -> dict:
-    """Run ordered stages, optionally resuming a verified completed prefix."""
-    names = [name for name, _ in stages]
-    completed = list(completed_stages or [])
-    if completed != names[:len(completed)]:
-        raise ValueError("Workflow resume state is not an ordered prefix of its stages")
-    manifest = {"status": "running", "current_stage": None, "completed_stages": completed}
-    save(manifest)
-    for name, action in stages[len(completed):]:
-        manifest["current_stage"] = name
-        save(manifest)
-        try:
-            action()
-        except Exception as exc:
-            manifest.update(status="failed", error=f"{type(exc).__name__}: {exc}")
-            save(manifest)
-            raise
-        manifest["completed_stages"].append(name)
-        save(manifest)
-    manifest.update(status="complete", current_stage=None)
-    save(manifest)
-    return manifest
 
 
 def _require_colmap_dataset(dataset: Path) -> Path:
@@ -79,50 +51,47 @@ def dataset_sha256(dataset: Path) -> str:
 
 
 def run_workflow(dataset: Path, run_dir: Path, cfg: Config) -> dict:
-    """Train a fixed-pose baseline, then run the required texture contribution."""
+    """Train and render the baseline, then fit and compare configured texture methods."""
     cfg.validate()
     dataset, run_dir = _require_colmap_dataset(dataset), Path(run_dir).resolve()
     if dataset == run_dir or dataset in run_dir.parents or run_dir in dataset.parents:
         raise ValueError("Dataset and run directory must be separate, non-nested paths")
     manifest_path = run_dir.with_name(run_dir.name + "-workflow.json")
-    completed = []
-    retry_skipped_texture = False
-    if run_dir.exists():
-        run_manifest = run_dir / "run.json"
-        if not run_manifest.is_file() or json.loads(run_manifest.read_text()).get("status") != "complete":
-            raise FileExistsError("Workflow output already exists; use a new run directory")
-        texture = active_texture(run_dir)
-        if texture is not None and texture["status"] == "complete":
-            raise FileExistsError("Texture refinement has already completed for this run")
-        retry_skipped_texture = texture is not None
-        completed = ["train"]
-    if manifest_path.exists():
-        previous = json.loads(manifest_path.read_text())
-        if previous.get("status") == "complete" and not retry_skipped_texture:
-            raise FileExistsError("Workflow output already exists; use a new run directory")
-        if not retry_skipped_texture:
-            completed = previous.get("completed_stages", completed)
+    if run_dir.exists() or manifest_path.exists():
+        raise FileExistsError("Workflow already exists; use a new run directory")
+    state = {"status": "running", "current_stage": "train"}
+    write_json(manifest_path, state)
+    try:
+        manifest = train(dataset, run_dir, cfg)
+        state["current_stage"] = "baseline_artifacts"
+        write_json(manifest_path, state)
+        config_path = Path(manifest["config_path"])
+        ply = run_dir / "baseline" / "splat.ply"
+        source = latest_checkpoint(config_path)
+        _export_baseline(source, ply)
+        video = render_flythrough(config_path, ply.parent)
+        state["baseline"] = {"ply_path": str(ply), "flythrough_path": str(video),
+                             "checkpoint_path": str(source)}
+        if cfg.texture is not None and cfg.texture.methods:
+            from .texture import run_texture
 
-    def texture_stage():
-        output = run_dir / "texture" / cfg.texture.method
-        if output.exists():
-            suffix = 1
-            while output.with_name(f"{output.name}-{suffix}").exists():
-                suffix += 1
-            output = output.with_name(f"{output.name}-{suffix}")
-        return run_texture(run_dir, cfg, output)
-
-    stages = [("train", lambda: train(dataset, run_dir, cfg)), ("texture", lambda: run_texture(run_dir, cfg))]
-    if completed:
-        stages[-1] = ("texture", texture_stage)
-    result = execute_workflow(stages, lambda state: write_json(manifest_path, state), completed)
-    return {**result, "manifest": str(manifest_path), "run_dir": str(run_dir)}
+            state["current_stage"] = "texture"
+            write_json(manifest_path, state)
+            comparison = run_texture(run_dir, cfg.texture, run_dir / "texture")
+            state["texture"] = {"status": comparison["status"], "report_path": comparison["report_path"]}
+    except Exception as exc:
+        state.update(status="failed", error=f"{type(exc).__name__}: {exc}")
+        write_json(manifest_path, state)
+        raise
+    state.update(status="complete", current_stage=None)
+    write_json(manifest_path, state)
+    return {**state, "manifest": str(manifest_path), "run_dir": str(run_dir)}
 
 
 def training_command(dataset: Path, run_dir: Path, cfg: Config) -> list[str]:
     """Splatfacto command with the supplied COLMAP poses held fixed."""
     t = cfg.train
-    command = [
+    return [
         "ns-train", "splatfacto", "--data", str(Path(dataset).resolve()),
         "--output-dir", str(Path(run_dir).resolve() / "outputs"),
         "--experiment-name", "gamesplat", "--timestamp", "run",
@@ -130,9 +99,6 @@ def training_command(dataset: Path, run_dir: Path, cfg: Config) -> list[str]:
         "--vis", "tensorboard", "--viewer.quit-on-train-completion", "True",
         "--pipeline.model.camera-optimizer.mode", "off",
     ]
-    if t.keep_checkpoints:
-        command += ["--save-only-latest-checkpoint", "False", "--steps-per-save", "2000"]
-    return command
 
 
 def train(dataset: Path, run_dir: Path, cfg: Config) -> dict:
@@ -169,41 +135,29 @@ def train(dataset: Path, run_dir: Path, cfg: Config) -> dict:
     return manifest
 
 
-def artifact_command(action: str, run_dir: Path, camera_path: Path | None = None, *, baseline=False) -> list[str]:
-    """Render, evaluate, or export the baseline or active texture result."""
-    run_dir = Path(run_dir)
-    manifest = json.loads((run_dir / "run.json").read_text())
-    if manifest.get("status") != "complete":
-        raise ValueError("Baseline training has not completed; inspect train.log")
-    texture = None if baseline else active_texture(run_dir)
-    if not baseline and texture is None:
-        raise ValueError("Texture refinement has not completed; run gamesplat texture first")
-    config = manifest["config_path"] if texture is None else texture["config_path"]
-    suffix = "baseline" if baseline else "texture"
-    if action == "evaluate":
-        return ["ns-eval", "--load-config", config, "--output-path", str(run_dir / f"metrics-{suffix}.json"),
-                "--render-output-path", str(run_dir / f"evaluation-{suffix}")]
-    if action == "export":
-        return ["ns-export", "gaussian-splat", "--load-config", config,
-                "--output-dir", str(run_dir / f"export-{suffix}")]
-    if action == "render":
-        if camera_path:
-            return ["ns-render", "camera-path", "--load-config", config,
-                    "--camera-path-filename", str(camera_path),
-                    "--output-path", str(run_dir / f"flythrough-{suffix}.mp4")]
-        return ["ns-render", "interpolate", "--load-config", config, "--pose-source", "train",
-                "--interpolation-steps", "8", "--output-path", str(run_dir / f"flythrough-{suffix}.mp4")]
-    raise ValueError(f"Unknown artifact action: {action}")
+def latest_checkpoint(config_path: Path) -> Path:
+    checkpoints = config_path.parent / "nerfstudio_models"
+    source = max(checkpoints.glob("step-*.ckpt"), default=None)
+    if source is None:
+        raise FileNotFoundError(f"No Splatfacto checkpoint in {checkpoints}")
+    return source
 
 
-def produce_artifact(action: str, run_dir: Path, camera_path: Path | None = None, *, baseline=False) -> dict:
-    command = artifact_command(action, run_dir, camera_path, baseline=baseline)
-    texture = None if baseline else active_texture(run_dir)
-    if action == "export" and texture is not None:
-        target = Path(run_dir) / "export-texture" / "splat.ply"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(texture["ply_path"], target)
-        return {"action": action, "run_dir": str(run_dir), "ply_path": str(target),
-                "texture_status": texture["status"], "texture_method": texture["method"]}
-    run(command, Path(run_dir) / f"{action}.log")
-    return {"action": action, "run_dir": str(run_dir)}
+def _export_baseline(source: Path, ply: Path):
+    import torch
+    from .gaussian_ply import write_gaussian_ply
+    from .ns.continuation import gaussian_values
+
+    checkpoint = torch.load(source, map_location="cpu", weights_only=False)
+    ply.parent.mkdir()
+    write_gaussian_ply(ply, gaussian_values(checkpoint["pipeline"]))
+
+
+def render_flythrough(config_path: Path, output: Path) -> Path:
+    video = output / "flythrough.mp4"
+    command = ["ns-render", "interpolate", "--pose-source", "train", "--interpolation-steps", "8",
+               "--load-config", str(config_path), "--output-path", str(video)]
+    run(command, output / "render.log")
+    if not video.is_file():
+        raise FileNotFoundError(f"Flythrough renderer did not write {video}")
+    return video

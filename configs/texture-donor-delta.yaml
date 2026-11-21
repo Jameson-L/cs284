@@ -1,6 +1,0 @@
-texture:
-  method: donor_projected_delta
-  compare_methods: [receiver_color_fit, donor_projected_fit]
-  proposal_priority: recoverable_error
-  ownership_candidates: 8
-  iterations: 300

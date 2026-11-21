@@ -5,16 +5,7 @@ from pathlib import Path
 import numpy as np
 
 
-def export_gaussian_ply(model, path, filter_opacity=True):
-    """Write Nerfstudio Gaussian parameters as a standard Gaussian-splat PLY."""
-    import torch
-
-    with torch.no_grad():
-        values = {key: value.detach().cpu().numpy() for key, value in model.gauss_params.items()}
-    write_gaussian_ply(path, values, filter_opacity=filter_opacity)
-
-
-def write_gaussian_ply(path, values, *, filter_opacity=False):
+def write_gaussian_ply(path, values):
     """Write Gaussian arrays in the standard binary vertex format."""
     positions = values["means"]
     count = len(positions)
@@ -27,10 +18,7 @@ def write_gaussian_ply(path, values, *, filter_opacity=False):
     names += ["opacity", "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"]
     fields = np.column_stack((positions, np.zeros_like(positions), dc, rest,
                               opacity, values["scales"], values["quats"])).astype("<f4")
-    finite = np.isfinite(fields).all(1)
-    if filter_opacity:
-        fields = fields[finite & (opacity > -5.5373)]
-    elif not finite.all():
+    if not np.isfinite(fields).all():
         raise ValueError("Nonfinite Gaussian PLY parameter")
     header = ["ply", "format binary_little_endian 1.0", f"element vertex {len(fields)}",
               *(f"property float {name}" for name in names), "end_header"]

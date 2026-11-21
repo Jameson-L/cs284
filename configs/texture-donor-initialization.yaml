@@ -1,5 +1,0 @@
-texture:
-  method: donor_initialization
-  repeat_maximum_frames: 700
-  repeat_warmup_steps: 2000
-  repeat_continuation_steps: 1920
