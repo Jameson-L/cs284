@@ -1,9 +1,12 @@
 """Strict configuration for baseline splatting and texture refinement."""
 
 from dataclasses import asdict, dataclass, field
+from math import isfinite
 from pathlib import Path
 
 import yaml
+
+TRANSFER_STRENGTHS = (0.0625, 0.125, 0.25, 0.5, 1.0)
 
 
 @dataclass
@@ -30,10 +33,11 @@ class TextureConfig:
     seed: int = 46
     refinement_iterations: int = 2000
     freeze: bool = True
+    guidance_weight: float = 0.0
 
     def validate(self):
-        if not isinstance(self.methods, list) or any(method not in ("donor", "union") for method in self.methods):
-            raise ValueError("texture.methods must be a list containing donor or union")
+        if not isinstance(self.methods, list) or any(method not in ("color", "donor", "union") for method in self.methods):
+            raise ValueError("texture.methods must be a list containing color, donor, or union")
         if len(set(self.methods)) != len(self.methods):
             raise ValueError("texture.methods must not contain duplicates")
         integers = ("repeat_maximum_frames", "seed", "refinement_iterations")
@@ -45,6 +49,11 @@ class TextureConfig:
             raise ValueError("Texture fitting iterations must be positive")
         if type(self.freeze) is not bool:
             raise TypeError("texture.freeze must be a boolean")
+        if (type(self.guidance_weight) not in (int, float) or not isfinite(self.guidance_weight)
+                or self.guidance_weight < 0):
+            raise ValueError("texture.guidance_weight must be a finite non-negative number")
+        if self.guidance_weight and (not self.freeze or not ({"color", "donor"} & set(self.methods))):
+            raise ValueError("Positive guidance requires a frozen color or donor method")
         return self
 
 

@@ -56,8 +56,7 @@ def refine_rgb_texture(run_dir, manifest, output, cfg):
         "methods": methods,
         "controls": controls,
     }
-    additions = None
-    receiver_rows = None
+    pending = {}
     count = len(data.model.gauss_params["means"])
     for method in cfg.methods:
         fitted, selection, fit, control = fit_rgb_repeats(data, tracks, candidates, method, cfg)
@@ -72,12 +71,9 @@ def refine_rgb_texture(run_dir, manifest, output, cfg):
         regions[method] = _scoring_regions(tracks, selection)
         control_name = "control" if len(cfg.methods) == 1 else f"{method}_control"
         method_report.update(status="complete", control=control_name)
-        if method == "donor":
-            additions = {key: value[count:].detach().cpu() for key, value in fitted.items()}
+        if method in ("color", "donor"):
+            pending[method] = _transfer_parameters(fitted, selection, method, count, cfg.freeze)
             method_report["added_splats"] = len(fitted["means"]) - count
-            if cfg.freeze:
-                owned = np.unique(np.concatenate([item["owned_receiver_ids"] for item in selection]))
-                receiver_rows = torch.from_numpy(owned)
         else:
             regions["union_receiver"] = _scoring_regions(tracks, selection[:1])
             regions["union_donor"] = _scoring_regions(tracks, selection[1:])
@@ -100,22 +96,41 @@ def refine_rgb_texture(run_dir, manifest, output, cfg):
     del data
     torch.cuda.empty_cache()
 
-    if additions is not None:
+    for method, transfer in pending.items():
         steps = cfg.refinement_iterations
-        control_name = methods["donor"]["control"]
+        control_name = methods[method]["control"]
+        receiver_rows = transfer["receiver_rows"] if cfg.freeze else None
         controls[control_name] = continue_splatfacto(
             dataset, manifest, source, output / control_name, steps, editable_rows=receiver_rows,
         )
-        donor_rows = receiver_rows
-        if receiver_rows is not None:
-            added = len(additions["means"])
-            donor_rows = torch.cat((receiver_rows, torch.arange(count, count + added)))
-        methods["donor"].update(continue_splatfacto(
-            dataset, manifest, source, output / "donor", steps, additions=additions, editable_rows=donor_rows,
+        editable_rows = receiver_rows
+        if receiver_rows is not None and method == "donor":
+            editable_rows = torch.cat((receiver_rows, transfer["guide"]["rows"]))
+        guidance = {**transfer["guide"], "weight": cfg.guidance_weight} if cfg.guidance_weight else None
+        methods[method].update(continue_splatfacto(
+            dataset, manifest, source, output / method, steps, editable_rows=editable_rows,
+            donor_guidance=guidance, **transfer["initialization"],
         ))
     if file_sha256(source) != source_hash:
         raise RuntimeError("The source checkpoint changed during repeat refinement")
     return report, regions
+
+
+def _transfer_parameters(fitted, selection, method, count, freeze):
+    """Extract CPU initialization and guidance targets for an independently screened transfer."""
+    rows = None
+    if method == "color" or freeze:
+        rows = torch.from_numpy(np.unique(np.concatenate([patch["owned_receiver_ids"] for patch in selection])))
+    if method == "color":
+        base = fitted["features_dc"]
+        initialization = {"initial_base_color": (rows, base[rows.to(base.device)].detach().cpu())}
+        guidance = {"rows": rows, "base_color_only": True}
+    else:
+        initialization = {"additions": {key: value[count:].detach().cpu() for key, value in fitted.items()}}
+        radii = np.concatenate([np.full(len(patch["owned_donor_ids"]), patch["radius"], dtype=np.float32)
+                                for patch in selection])
+        guidance = {"rows": torch.arange(count, len(fitted["means"])), "position_scale": torch.from_numpy(radii)}
+    return {"receiver_rows": rows, "initialization": initialization, "guide": guidance}
 
 
 def _scoring_regions(tracks, selection):

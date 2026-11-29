@@ -49,20 +49,40 @@ def seed_checkpoint(state, additions):
         pipeline[key] = torch.cat((existing, added))
 
 
-def continue_splatfacto(dataset, manifest, source, output, steps, additions=None, *, editable_rows=None):
+def continue_splatfacto(
+    dataset, manifest, source, output, steps, additions=None, *, editable_rows=None,
+    initial_base_color=None, donor_guidance=None,
+):
     """Return the final checkpoint, config and full, unfiltered Gaussian PLY."""
     source = source.resolve()
     source_hash = file_sha256(source)
     input_path = source
     start_step = int(source.stem.removeprefix("step-"))
-    if additions is not None:
+    if donor_guidance is not None and editable_rows is None:
+        raise ValueError("Donor guidance requires an editable Gaussian mask")
+    if additions is not None and initial_base_color is not None:
+        raise ValueError("Choose either donor seeds or receiver base-color initialization")
+    if initial_base_color is not None:
+        color_rows, colors = initial_base_color
+        if editable_rows is not None and not torch.isin(color_rows, editable_rows).all():
+            raise ValueError("Color initialization rows must be within the editable receiver mask")
+    if additions is not None or initial_base_color is not None:
         state = torch.load(source, map_location="cpu", weights_only=False)
-        seed_checkpoint(state, additions)
+        if additions is not None:
+            seed_checkpoint(state, additions)
+        else:
+            pipeline = state["pipeline"]
+            base = pipeline[gaussian_prefix(pipeline) + "features_dc"]
+            colors = colors.to(base)
+            if colors.shape != base[color_rows].shape or not torch.isfinite(colors).all():
+                raise ValueError("Invalid receiver base-color initialization")
+            base[color_rows] = colors
         directory = output / "seed_checkpoint"
         directory.mkdir(parents=True)
         input_path = directory / source.name
         torch.save(state, input_path)
         del state
+    effective_source_hash = source_hash if input_path == source else file_sha256(input_path)
 
     train_settings = manifest.get("configuration", {}).get("train", {})
     train = TrainConfig(iterations=steps, seed=train_settings.get("seed", TrainConfig.seed))
@@ -85,6 +105,10 @@ def continue_splatfacto(dataset, manifest, source, output, steps, additions=None
         output.mkdir(parents=True, exist_ok=True)
         torch.save(editable_rows, editable_path)
         command.extend(("--editable-gaussians", str(editable_path)))
+    if donor_guidance is not None:
+        guidance_path = output / "donor_guidance.pt"
+        torch.save(donor_guidance, guidance_path)
+        command.extend(("--donor-guidance", str(guidance_path)))
     run(command, output / "train.log")
 
     (config,) = (output / "outputs").rglob("config.yml")
@@ -121,9 +145,9 @@ def continue_splatfacto(dataset, manifest, source, output, steps, additions=None
     ply = output / "splat.ply"
     write_gaussian_ply(ply, values)
     set_render_checkpoint(config, checkpoint, final_step)
-    effective_source_hash = source_hash
-    if additions is not None:
-        effective_source_hash = file_sha256(input_path)
+    if donor_guidance is not None:
+        guidance_path.unlink()
+    if input_path != source:
         input_path.unlink()
         input_path.parent.rmdir()
     return {

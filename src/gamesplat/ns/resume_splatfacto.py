@@ -4,7 +4,6 @@ import argparse
 import sys
 
 import torch
-
 from nerfstudio.engine.trainer import Trainer
 from nerfstudio.scripts.train import entrypoint
 
@@ -67,6 +66,7 @@ def freeze_outside_rows(trainer, editable):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument("--editable-gaussians")
+    parser.add_argument("--donor-guidance")
     options, args = parser.parse_known_args()
     sys.argv[1:] = args
 
@@ -75,6 +75,11 @@ if __name__ == "__main__":
         if options.editable_gaussians is not None:
             editable = torch.load(options.editable_gaussians, map_location="cpu", weights_only=True)
             freeze_outside_rows(trainer, editable)
+            if options.donor_guidance is not None:
+                from gamesplat.ns.donor_guidance import add_donor_guidance
+
+                specification = torch.load(options.donor_guidance, map_location="cpu", weights_only=True)
+                add_donor_guidance(trainer.pipeline.model, specification, editable)
 
     Trainer._load_checkpoint = load_and_prepare
     entrypoint()

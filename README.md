@@ -47,31 +47,50 @@ Flythroughs interpolate the training cameras.
 
 ## Texture configuration
 
-Omit `texture` for baseline-only runs. List one or both methods to compare
-them. The baseline defaults to 30,000 steps.
+Omit `texture` for baseline-only runs. List the methods to run from the same
+baseline. The baseline defaults to 30,000 steps.
 
 ```yaml
 texture:
-  methods: [donor, union]
+  methods: [color, donor, union]
   repeat_maximum_frames: 700
   refinement_iterations: 2000
   freeze: true
+  guidance_weight: 0.0
 ```
 
-Both methods use automatically verified 3D repeat matches and start from
+All three methods use automatically verified 3D repeat matches and start from
 the original baseline. By default, each method and its control freeze all
-splats outside the edited regions.
+splats outside the edited regions. Use `methods: [color]` to run color-only
+refinement on its own.
 
-- `donor` adds low-opacity donor splats and refines those seeds and the
-  original receiver splats with Splatfacto. Its control refines the same original
-  receiver splats on the same schedule without adding seeds.
+- `color` edits the base color of existing receiver splats. It screens matches
+  on reserved training views using only the base-color edit and chooses a blend
+  for each passing patch. Its control refines the same original receiver
+  splats starting from their original colors.
+- `donor` adds aligned donor splats and refines those seeds and the
+  original receiver splats with Splatfacto. It screens each patch using the
+  rendered donor overlay. Its control refines the same original receiver splats
+  on the same schedule without adding seeds.
 - `union` pools splats from the donor and receiver into a shared template
   and fits both copies jointly. Its control refines the two original patches
   independently using the same crops, loss, and schedule.
 
-Set `texture.freeze: false` to let the surrounding splats update in both the
-method and its control. `donor` uses full-scene Splatfacto continuation,
-and `union` updates surrounding splats through its crop losses.
+`color` and `donor` try 6.25%, 12.5%, 25%, 50%, and 100% independently for
+each patch. For `color`, this is the fraction of donor base color blended into
+the receiver. For `donor`, it is the fraction of each seed's original alpha.
+Each method chooses the percentage that reduces pooled error the most among
+those that improve a majority of reserved training views. A patch must reduce
+pooled error by more than 0.5%. After resolving overlaps, each method rechecks
+the selected edits together.
+
+With `freeze: true`, set a positive `texture.guidance_weight` to penalize
+movement away from the transfer targets during Splatfacto refinement. The
+penalty applies to the transferred base color for `color` and to the donor
+seeds' color and geometry for `donor`. The default weight of zero uses the
+transfer as initialization, followed by ordinary Splatfacto refinement.
+Set `texture.freeze: false` with guidance weight zero to also refine the
+surrounding splats in each method and its control.
 
 ## Outputs
 
@@ -79,10 +98,10 @@ and `union` updates surrounding splats through its crop losses.
 - Every completed texture method writes `splat.ply` and `flythrough.mp4` in
   its own directory, such as `texture/donor/`. A standalone `texture` command
   puts the comparison in its own directory, such as `texture/donor-union/`.
-- A single-method comparison writes `control/splat.ply`. When both are
-  configured, the controls write `donor_control/splat.ply` and
-  `union_control/splat.ply` for the methods that complete. `report.json`
-  records each method's control, status, skip reason, and the score files.
+- A single-method comparison writes `control/splat.ply`. With multiple
+  methods, each completed method writes a control such as
+  `color_control/splat.ply`. `report.json` records the controls, method
+  status, skip reasons, and score files.
 - Scoring writes `validation.json` and, with a separate declared test split,
   `test.json`. Each file reports full-frame PSNR and PSNR over the edited
   regions. Union scores also include the donor and receiver patches separately.

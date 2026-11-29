@@ -4,16 +4,89 @@ import cv2
 import numpy as np
 import torch
 
+from gamesplat.config import TRANSFER_STRENGTHS
 from gamesplat.ns.gaussian_transform import transform_gaussians
 from gamesplat.ns.texture_scene import crop_camera
 from gamesplat.projection import pixel_project
+
+
+def _visibility_batch(data, i, world):
+    crop = crop_camera(data, i, world, padding=24)
+    if crop is None:
+        return None
+    camera, (x0, y0, x1, y1) = crop
+    image, valid = data.batch(i)
+    image = image[y0:y1, x0:x1].clone()
+    valid = valid[y0:y1, x0:x1].clone()
+    k, pose = data.calibration(i)
+    pixels, _ = pixel_project(world, k, pose)
+    hull = cv2.convexHull(np.asarray(pixels - [x0, y0], np.float32))
+    whole = data.manager.train_dataset.cameras
+    if not 48 <= cv2.contourArea(hull) <= 0.17 * int(whole.height[i] * whole.width[i]):
+        return None
+    roi = np.zeros((y1 - y0, x1 - x0), np.uint8)
+    cv2.fillConvexPoly(roi, np.round(hull).astype(np.int32), 1)
+    roi = cv2.dilate(roi, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
+    dtype = data.model.gauss_params["means"].dtype
+    roi = valid * torch.as_tensor(roi[..., None], device=data.device, dtype=dtype)
+    if int(roi.sum()) < 48:
+        return None
+    return {
+        "index": i,
+        "camera": camera,
+        "image": image,
+        "valid": valid,
+        "roi": roi,
+        "bounds": [x0, y0, x1, y1],
+    }
+
+
+def _distinct_stations(batches, camera_stations, count=5):
+    selected, stations = [], set()
+    for batch in sorted(batches, key=lambda item: -int(item["roi"].sum())):
+        sid = int(camera_stations[batch["index"]])
+        if sid in stations:
+            continue
+        stations.add(sid)
+        selected.append(batch)
+        if len(selected) >= count:
+            break
+    return selected
+
+
+def _crop_rows(data, indices, world):
+    return [row for i in indices if (row := _visibility_batch(data, i, world)) is not None]
+
+
+def reserved_repeat_crops(data, candidate, world, camera_stations):
+    """Use the same reserved receiver crops as the original transfer screen."""
+    frames = sorted({row["frame"] for row in candidate["reserved_verification"]["views"]})
+    return _distinct_stations(_crop_rows(data, frames, world), camera_stations, count=9)
+
+
+def score_repeat_crops(data, values, batches):
+    old = data.model.gauss_params
+    data.model.gauss_params = torch.nn.ParameterDict({
+        key: torch.nn.Parameter(value, requires_grad=False) for key, value in values.items()
+    })
+    crops = []
+    try:
+        with torch.no_grad():
+            for b in batches:
+                result = data.model.get_outputs(b["camera"])["rgb"]
+                pixels = int(b["roi"].sum())
+                mse = float(((result - b["image"]).square() * b["roi"]).sum()) / (3 * pixels)
+                crops.append({"mse": mse, "pixels": pixels})
+    finally:
+        data.model.gauss_params = old
+    return crops
 
 
 def fit_rgb_repeats(data, tracks, candidates, method, cfg):
     """Score transfers on reserved training positions and combine disjoint edits."""
     from scipy.spatial import cKDTree
 
-    donor_method = method == "donor"
+    color_only = method == "color"
     old = data.model.gauss_params
     original = {key: value.detach() for key, value in old.items()}
     positions = original["means"].cpu().numpy()
@@ -25,56 +98,12 @@ def fit_rgb_repeats(data, tracks, candidates, method, cfg):
             {key: torch.nn.Parameter(value, requires_grad=False) for key, value in values.items()}
         )
 
-    def tensor(x):
-        return torch.as_tensor(x, device=data.device, dtype=original["means"].dtype)
-
-    def visibility_batch(i, world):
-        crop = crop_camera(data, i, world, padding=24)
-        if crop is None:
-            return None
-        camera, (x0, y0, x1, y1) = crop
-        image, valid = data.batch(i)
-        image = image[y0:y1, x0:x1].clone()
-        valid = valid[y0:y1, x0:x1].clone()
-        k, pose = data.calibration(i)
-        pixels, _ = pixel_project(world, k, pose)
-        hull = cv2.convexHull(np.asarray(pixels - [x0, y0], np.float32))
-        whole = data.manager.train_dataset.cameras
-        if not 48 <= cv2.contourArea(hull) <= 0.17 * int(whole.height[i] * whole.width[i]):
-            return None
-        roi = np.zeros((y1 - y0, x1 - x0), np.uint8)
-        cv2.fillConvexPoly(roi, np.round(hull).astype(np.int32), 1)
-        roi = cv2.dilate(roi, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
-        roi = valid * tensor(roi[..., None])
-        if int(roi.sum()) < 48:
-            return None
-        return {
-            "index": i,
-            "camera": camera,
-            "image": image,
-            "valid": valid,
-            "roi": roi,
-            "bounds": [x0, y0, x1, y1],
-        }
-
     def row_views(ids, *, minimum=4):
         counts = np.zeros(len(tracks["training_names"]), int)
         for index in ids:
             start, end = tracks["offsets"][index : index + 2]
             counts[tracks["views"][start:end]] += 1
         return np.flatnonzero(counts >= minimum).tolist()
-
-    def qualify_rows(batches, count=5):
-        selected, stations = [], set()
-        for batch in sorted(batches, key=lambda item: -int(item["roi"].sum())):
-            sid = int(tracks["camera_stations"][batch["index"]])
-            if sid in stations:
-                continue
-            stations.add(sid)
-            selected.append(batch)
-            if len(selected) >= count:
-                break
-        return selected
 
     def owned_primitives(candidate_ids, batches):
         basis = make_state(
@@ -87,7 +116,7 @@ def fit_rgb_repeats(data, tracks, candidates, method, cfg):
         seen = np.zeros(len(candidate_ids), int)
         try:
             data.model.gauss_params = basis
-            for row in qualify_rows(batches):
+            for row in _distinct_stations(batches, tracks["camera_stations"]):
                 x0, y0, x1, y1 = row["bounds"]
                 rgb = data.model.get_outputs(data.camera(row["index"]))["rgb"]
                 valid = data.batch(row["index"])[1]
@@ -135,22 +164,8 @@ def fit_rgb_repeats(data, tracks, candidates, method, cfg):
             values, np.asarray(candidate["rotation"]), np.asarray(candidate["translation"]), candidate["scale"],
         )
 
-    def get_batch_rows(indices, world):
-        return [row for i in indices if (row := visibility_batch(i, world)) is not None]
-
     def errors(values, batches):
-        data.model.gauss_params = make_state(values)
-        crops = []
-        try:
-            with torch.no_grad():
-                for b in batches:
-                    result = data.model.get_outputs(b["camera"])["rgb"]
-                    pixels = int(b["roi"].sum())
-                    mse = float(((result - b["image"]).square() * b["roi"]).sum()) / (3 * pixels)
-                    crops.append({"mse": mse, "pixels": pixels})
-        finally:
-            data.model.gauss_params = old
-        return crops
+        return score_repeat_crops(data, values, batches)
 
     def pooled(crops):
         error = np.average([row["mse"] for row in crops], weights=[row["pixels"] for row in crops])
@@ -158,14 +173,13 @@ def fit_rgb_repeats(data, tracks, candidates, method, cfg):
 
     coverage = []
     viable = []
-    for candidate in candidates if donor_method else candidates[:45]:
+    for candidate in candidates[:45] if method == "union" else candidates:
         name_id = candidate["candidate_index"]
         donor = tracks["means"][candidate["source_ids"]]
         receiver = tracks["means"][candidate["receiver_ids"]]
-        test_views = sorted({row["frame"] for row in candidate["reserved_verification"]["views"]})
-        test = qualify_rows(get_batch_rows(test_views, receiver), count=9)
-        train = get_batch_rows(row_views(candidate["receiver_ids"]), receiver)
-        source = get_batch_rows(row_views(candidate["source_ids"]), donor)
+        test = reserved_repeat_crops(data, candidate, receiver, tracks["camera_stations"])
+        train = _crop_rows(data, row_views(candidate["receiver_ids"]), receiver)
+        source = _crop_rows(data, row_views(candidate["source_ids"]), donor)
         if (
             len(train) < 3
             or len({int(tracks["camera_stations"][r["index"]]) for r in train}) < 2
@@ -212,14 +226,14 @@ def fit_rgb_repeats(data, tracks, candidates, method, cfg):
             flush=True,
         )
 
-    def measure(fitted, reserved, comparison, weight):
+    def measure(fitted, reserved, comparison):
         crops = errors(fitted, reserved)
         wins = sum(a["mse"] < b["mse"] for a, b in zip(crops, comparison))
-        return 1 - pooled(crops) / pooled(comparison), wins, weight
+        return 1 - pooled(crops) / pooled(comparison), wins
 
     ranked = sorted(viable, key=lambda row: -row[0])
     trials = []
-    if not donor_method:
+    if method == "union":
         from gamesplat.ns.repeat_template import fit_union
 
         for _, candidate, ids, train, reserved, receiver, comparison, source in ranked:
@@ -237,7 +251,7 @@ def fit_rgb_repeats(data, tracks, candidates, method, cfg):
                 data, original, ids, receiver_ids, candidate, [*source, *train], cfg,
                 donor_crops=len(source),
             )
-            reduction, wins, _ = measure(fitted, reserved, comparison, 1.0)
+            reduction, wins = measure(fitted, reserved, comparison)
             details.update(
                 reserved_error_reduction=reduction, reserved_views_improved=wins, reserved_views=len(reserved),
             )
@@ -254,34 +268,56 @@ def fit_rgb_repeats(data, tracks, candidates, method, cfg):
     accepted = []
     for _, candidate, ids, train, reserved, receiver, comparison, _ in ranked:
         additions = make_additions(ids, candidate)
-        additions["opacities"] = (
-            (additions["opacities"].sigmoid() * 0.35).clamp(1e-6, 1 - 1e-6).logit()
-        )
-        fitted = {key: torch.cat((value, additions[key])) for key, value in original.items()}
-        alpha = fitted["opacities"][len(positions) :].sigmoid()
-        alternatives = [measure(fitted, reserved, comparison, 1.0)]
-        for weight in (0.25, 0.5, 0.75):
-            fitted["opacities"][len(positions) :] = (
-                (alpha * weight).clamp(1e-6, 1 - 1e-6).logit()
-            )
-            alternatives.append(measure(fitted, reserved, comparison, weight))
+        alternatives = []
+        if color_only:
+            within = spatial_primitives(receiver)
+            receiver_ids = owned_primitives(within, train) if len(within) else within
+            if not len(receiver_ids):
+                trials.append({"candidate_index": candidate["candidate_index"],
+                               "reason": "No owned receiver splats for the base-color edit"})
+                continue
+            receiver_ids = np.sort(receiver_ids)
+            _, nearest = cKDTree(additions["means"].cpu().numpy()).query(positions[receiver_ids])
+            donor_base = additions["features_dc"].cpu()[nearest]
+            base = original["features_dc"]
+            receiver_rows = torch.from_numpy(receiver_ids).to(base.device)
+            receiver_base = base[receiver_rows].cpu()
+            copied = base.clone()
+            color_scene = {**original, "features_dc": copied}
+            for strength in TRANSFER_STRENGTHS:
+                copied[receiver_rows] = receiver_base.lerp(donor_base, strength).to(base)
+                alternatives.append((*measure(color_scene, reserved, comparison), strength))
+        else:
+            alpha = additions["opacities"].sigmoid()
+            fitted = {key: torch.cat((value, additions[key])) for key, value in original.items()}
+            for strength in TRANSFER_STRENGTHS:
+                fitted["opacities"][len(positions):] = (alpha * strength).clamp(1e-6, 1 - 1e-6).logit()
+                alternatives.append((*measure(fitted, reserved, comparison), strength))
+
         eligible = [row for row in alternatives if row[1] > len(reserved) / 2]
-        result = max(eligible, key=lambda row: row[0]) if eligible else alternatives[0]
-        fitted["opacities"][len(positions) :] = (
-            (alpha * result[2]).clamp(1e-6, 1 - 1e-6).logit()
-        )
-        reduction, wins, weight = result
+        reduction, wins, weight = max(eligible, key=lambda row: row[0]) if eligible else alternatives[0]
+        strength_key = "blend" if color_only else "alpha_multiplier"
         trials.append(
             {
                 "candidate_index": candidate["candidate_index"],
                 "error_reduction": reduction,
                 "views_improved": wins,
                 "views": len(reserved),
-                "transfer_weight": weight,
+                ("base_color_blend" if color_only else "transfer_weight"): weight,
+                "alternatives": [
+                    {strength_key: strength, "error_reduction": gain, "views_improved": count}
+                    for gain, count, strength in alternatives
+                ],
             }
         )
         if reduction <= 0.005 or wins <= len(reserved) / 2:
             continue
+        if color_only:
+            edit_fields = {"owned_receiver_ids": receiver_ids, "receiver_rows": receiver_rows,
+                           "color_edit": receiver_base.lerp(donor_base, weight).to(base)}
+        else:
+            additions["opacities"] = (alpha * weight).clamp(1e-6, 1 - 1e-6).logit()
+            edit_fields = {"additions": additions}
         accepted.append(
             {
                 "score": reduction,
@@ -290,13 +326,17 @@ def fit_rgb_repeats(data, tracks, candidates, method, cfg):
                 "reserved": reserved,
                 "world": receiver,
                 "comparison": comparison,
-                "additions": {
-                    key: value[len(positions) :].detach().clone() for key, value in fitted.items()
-                },
+                "owned_donor_ids": ids,
+                **edit_fields,
             }
         )
 
     def combine(edits):
+        if color_only:
+            base = original["features_dc"].clone()
+            for edit in edits:
+                base[edit["receiver_rows"]] = edit["color_edit"]
+            return {**original, "features_dc": base}
         return {
             key: torch.cat((value, *(edit["additions"][key] for edit in edits)))
             for key, value in original.items()
@@ -314,28 +354,44 @@ def fit_rgb_repeats(data, tracks, candidates, method, cfg):
             continue
         selected.append({**edit, "center": center, "radius": radius})
 
-    fitted = combine(selected) if selected else None
-    retained = []
-    for edit in selected:
-        combined = errors(fitted, edit["reserved"])
-        original_crops = edit["comparison"]
-        if (
-            pooled(combined) < 0.995 * pooled(original_crops)
-            and sum(a["mse"] < b["mse"] for a, b in zip(combined, original_crops)) > len(original_crops) / 2
-        ):
-            retained.append(edit)
+    fitted = None
+    combined_trials = {}
+    while selected:
+        fitted = combine(selected)
+        retained = []
+        for edit in selected:
+            combined = errors(fitted, edit["reserved"])
+            original_crops = edit["comparison"]
+            before, after = pooled(original_crops), pooled(combined)
+            wins = sum(a["mse"] < b["mse"] for a, b in zip(combined, original_crops))
+            passes = bool(after < 0.995 * before and wins > len(original_crops) / 2)
+            index = edit["candidate"]["candidate_index"]
+            combined_trials[index] = {
+                "candidate_index": index,
+                "error_reduction": 1 - after / before,
+                "views_improved": wins,
+                "views": len(original_crops),
+                "passed": passes,
+            }
+            if passes:
+                retained.append(edit)
+        if len(retained) == len(selected):
+            break
+        # Removing an edit can change the rendered score of a surviving patch.
+        selected = retained
     report = {
         "coverage": coverage,
         "trials": trials,
-        "candidates": [edit["candidate"] for edit in retained],
+        "combined_trials": list(combined_trials.values()),
+        "candidates": [edit["candidate"] for edit in selected],
     }
-    if not retained:
+    if not selected:
         return None, [], report, None
-    if cfg.freeze:
-        for edit in retained:
+    if cfg.freeze and not color_only:
+        for edit in selected:
             within = spatial_primitives(edit["world"])
             edit["owned_receiver_ids"] = owned_primitives(within, edit["train"]) if len(within) else within
-        if not any(len(edit["owned_receiver_ids"]) for edit in retained):
+        if not any(len(edit["owned_receiver_ids"]) for edit in selected):
             report["skip_reason"] = "No original receiver splats qualified for the matched frozen control"
             return None, [], report, None
-    return combine(retained), retained, report, None
+    return fitted, selected, report, None
