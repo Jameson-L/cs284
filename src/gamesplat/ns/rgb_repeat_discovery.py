@@ -164,4 +164,6 @@ def discover_rgb_repeats(data, maximum_frames):
             flush=True,
         )
         candidates.append(result)
+        if len(candidates) >= 90:
+            break
     return arrays, candidates

@@ -100,7 +100,7 @@ def geometric_consensus(means, a, b, ids_a, ids_b, radius, rng):
     return model, a_ids, b_ids, float(np.median(errors[selected]))
 
 
-def repeat_hypotheses(data, *, maximum_seeds=2500, maximum_candidates=90):
+def repeat_hypotheses(data, *, maximum_seeds=2500):
     means, descriptors = data["means"], data["descriptors"]
     if len(means) < 80:
         return
@@ -113,7 +113,7 @@ def repeat_hypotheses(data, *, maximum_seeds=2500, maximum_candidates=90):
     extent = np.sqrt(sq_distance[:, -1]).clip(min=1e-5)
     neighbors, squared = nearest(descriptors, descriptors, 48, checks=90)
     global_candidates = []
-    shortlist = screening = 0
+    screening = 0
     seen_pairs = set()
     seed_order = np.argsort(-np.diff(offsets), kind="stable")
     seed_order = np.concatenate(
@@ -182,9 +182,6 @@ def repeat_hypotheses(data, *, maximum_seeds=2500, maximum_candidates=90):
             continue
         selected.append((center, radius))
         yield item
-        shortlist += 1
-        if shortlist >= maximum_candidates:
-            return
 
 
 def verify_in_reserved_frames(data, candidate, read_features):
