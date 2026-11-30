@@ -82,6 +82,27 @@ def score_repeat_crops(data, values, batches):
     return crops
 
 
+def rank_by_residual(data, tracks, candidates, limit):
+    """Prioritize verified pairs with receiver error and a sharper donor."""
+    original = {key: value.detach() for key, value in data.model.gauss_params.items()}
+    ranked = []
+    for candidate in candidates:
+        receiver_ids = candidate["receiver_ids"]
+        world = tracks["means"][receiver_ids]
+        landmark = receiver_ids[0]
+        first, last = tracks["offsets"][landmark:landmark + 2]
+        frames = tracks["views"][first:last]
+        crops = _crop_rows(data, frames[:2], world)
+        if len(crops) < 2:
+            continue
+        errors = score_repeat_crops(data, original, crops)
+        mse = float(np.mean([score["mse"] for score in errors]))
+        priority = mse * min(2.0, np.log2(candidate["donor_sampling_ratio"]))
+        ranked.append((priority, {**candidate, "baseline_fit_mse": mse}))
+    ranked.sort(key=lambda row: -row[0])
+    return [candidate for _, candidate in ranked[:limit]]
+
+
 def fit_rgb_repeats(data, tracks, candidates, method, cfg):
     """Score transfers on reserved training positions and combine disjoint edits."""
     from scipy.spatial import cKDTree

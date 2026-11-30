@@ -29,7 +29,7 @@ class TextureConfig:
     """Refinement using repeated 3D regions found in calibrated training views."""
 
     methods: list[str] = field(default_factory=list)
-    repeat_maximum_frames: int = 700
+    repeat_ranking: str = "match"
     seed: int = 46
     refinement_iterations: int = 2000
     freeze: bool = True
@@ -40,11 +40,13 @@ class TextureConfig:
             raise ValueError("texture.methods must be a list containing color, donor, or union")
         if len(set(self.methods)) != len(self.methods):
             raise ValueError("texture.methods must not contain duplicates")
-        integers = ("repeat_maximum_frames", "seed", "refinement_iterations")
+        if self.repeat_ranking not in ("match", "residual"):
+            raise ValueError("texture.repeat_ranking must be match or residual")
+        integers = ("seed", "refinement_iterations")
         if any(type(getattr(self, key)) is not int for key in integers):
             raise TypeError("Texture counts, steps and seed must be integers")
-        if self.repeat_maximum_frames < 3 or self.seed < 0:
-            raise ValueError("Invalid 3D repeat discovery settings")
+        if self.seed < 0:
+            raise ValueError("texture.seed must be a non-negative integer")
         if self.refinement_iterations < 1:
             raise ValueError("Texture fitting iterations must be positive")
         if type(self.freeze) is not bool:
@@ -81,6 +83,9 @@ def config_from_dict(raw: dict) -> Config:
     if not isinstance(raw, dict) or set(raw) - {"train", "texture"}:
         raise ValueError("Configuration must contain only train and texture sections")
     texture = raw.get("texture")
+    if isinstance(texture, dict):
+        # Old texture YAMLs limited feature tracking to a subset of frames.
+        texture = {key: value for key, value in texture.items() if key != "repeat_maximum_frames"}
     try:
         config = Config(train=TrainConfig(**raw.get("train", {})),
                         texture=TextureConfig(**texture) if texture is not None else None)

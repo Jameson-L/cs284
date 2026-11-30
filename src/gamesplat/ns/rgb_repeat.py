@@ -1,4 +1,4 @@
-"""Run automatic 3D repeat transfer as a texture refinement method."""
+"""Refine Gaussian splats using verified dense repeat matches."""
 
 import copy
 from pathlib import Path
@@ -10,11 +10,15 @@ import yaml
 
 from gamesplat.gaussian_ply import write_gaussian_ply
 from gamesplat.ns.continuation import continue_splatfacto, gaussian_prefix
-from gamesplat.ns.rgb_repeat_discovery import discover_rgb_repeats
-from gamesplat.ns.rgb_repeat_fit import fit_rgb_repeats
+from gamesplat.ns.dense_repeat_discovery import discover_dense_repeats
+from gamesplat.ns.rgb_repeat_fit import fit_rgb_repeats, rank_by_residual
 from gamesplat.ns.texture_scene import TextureScene
 from gamesplat.pipeline import dataset_sha256, latest_checkpoint
 from gamesplat.texture import file_sha256, resolve_manifest_path
+
+
+FIT_PAIR_BUDGET = 90
+RESIDUAL_PAIR_POOL = 512
 
 
 def refine_rgb_texture(run_dir, manifest, output, cfg):
@@ -30,7 +34,13 @@ def refine_rgb_texture(run_dir, manifest, output, cfg):
     data = TextureScene(run_dir=run_dir)
     if data.checkpoint_path.resolve() != source:
         raise ValueError("The reconstruction checkpoint differs from the latest checkpoint")
-    tracks, candidates = discover_rgb_repeats(data, cfg.repeat_maximum_frames)
+    residual_ranking = cfg.repeat_ranking == "residual"
+    candidate_limit = RESIDUAL_PAIR_POOL if residual_ranking else FIT_PAIR_BUDGET
+    tracks, candidates, discovery = discover_dense_repeats(data, candidate_limit, cfg.seed)
+    verified_count = len(candidates)
+    if residual_ranking and verified_count > FIT_PAIR_BUDGET:
+        candidates = rank_by_residual(data, tracks, candidates, FIT_PAIR_BUDGET)
+    print(f"Dense repeat matching verified {verified_count} pairs and retained {len(candidates)}", flush=True)
     if candidates:
         names = [path.name for path in data.manager.train_dataset.image_filenames]
         if names != tracks["training_names"].tolist():
@@ -52,7 +62,8 @@ def refine_rgb_texture(run_dir, manifest, output, cfg):
         "source_step": data.step,
         "source_checkpoint": str(source),
         "source_checkpoint_sha256": source_hash,
-        "discovered_repeats": len(candidates),
+        "discovered_repeats": verified_count,
+        "match_discovery": {**discovery, "ranking": cfg.repeat_ranking, "pairs_for_fitting": len(candidates)},
         "methods": methods,
         "controls": controls,
     }
@@ -62,9 +73,9 @@ def refine_rgb_texture(run_dir, manifest, output, cfg):
         fitted, selection, fit, control = fit_rgb_repeats(data, tracks, candidates, method, cfg)
         method_report = methods[method] = {"repeat_fit": fit}
         if fitted is None:
-            reason = ("No verified 3D repeat supported union fitting" if method == "union"
+            reason = ("No verified repeat supported union fitting" if method == "union"
                       else "No repeat transfer improved reserved training views")
-            method_report.update(status="skipped", reason=fit.get("skip_reason", reason))
+            method_report.update(status="skipped", reason=discovery.get("reason") or fit.get("skip_reason", reason))
             continue
         method_output = output / method
         method_output.mkdir()

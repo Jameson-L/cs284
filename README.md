@@ -1,7 +1,7 @@
 # GameSplat
 
 GameSplat trains a fixed-pose Gaussian splat from calibrated game frames.
-It can use repeated 3D regions to refine the scene. Each result includes a
+It can use repeated texture patches to refine the scene. Each result includes a
 standard Gaussian-splat PLY and an MP4 flythrough.
 
 ## Input
@@ -53,16 +53,27 @@ baseline. The baseline defaults to 30,000 steps.
 ```yaml
 texture:
   methods: [color, donor, union]
-  repeat_maximum_frames: 700
+  repeat_ranking: match
   refinement_iterations: 2000
   freeze: true
   guidance_weight: 0.0
 ```
 
-All three methods use automatically verified 3D repeat matches and start from
-the original baseline. By default, each method and its control freeze all
-splats outside the edited regions. Use `methods: [color]` to run color-only
-refinement on its own.
+Dense matching fits local surface charts to the input point cloud, projects
+them into calibrated training images, and compares grayscale patterns and
+gradients at the receiver's resolution. It verifies matches at separate
+training camera positions. The matcher uses all training views, so older
+configs with `repeat_maximum_frames` can omit that setting.
+
+With `repeat_ranking: match`, it sends up to 90 verified pairs to the
+fitter in match-score order. Set `repeat_ranking: residual` to propose up
+to 512 pairs and, when more than 90 pass verification, retain the 90 with
+the largest baseline reconstruction errors weighted by donor resolution
+advantage. Both rankings use the same transfer checks.
+
+All three methods start from the original baseline. By default, each method
+and its control freeze all splats outside the edited regions. Use
+`methods: [color]` to run color-only refinement on its own.
 
 - `color` edits the base color of existing receiver splats. It screens matches
   on reserved training views using only the base-color edit and chooses a blend

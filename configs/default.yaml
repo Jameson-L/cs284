@@ -4,6 +4,6 @@ train:
 
 texture:
   methods: [donor]
-  repeat_maximum_frames: 700
+  repeat_ranking: match
   refinement_iterations: 2000
   freeze: true
