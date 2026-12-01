@@ -1,3 +1,4 @@
+import hashlib
 import json
 import subprocess
 from datetime import datetime, timezone
@@ -27,3 +28,21 @@ def run(command: list[str], log: Path):
             subprocess.run(command, stdout=out, stderr=subprocess.STDOUT, check=True)
         except subprocess.CalledProcessError as exc:
             raise RuntimeError(f"Command failed; see {log}\n{log.read_text()[-6000:]}") from exc
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024*1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def resolve_manifest_path(run_dir, value):
+    """Read run-relative paths and older manifests written relative to the cwd."""
+    path = Path(value)
+    candidates = [path] if path.is_absolute() else [Path(run_dir)/path, path]
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate.resolve()
+    raise FileNotFoundError(f"Source run path does not exist: {value}")

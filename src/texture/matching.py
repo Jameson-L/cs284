@@ -5,8 +5,8 @@ from itertools import pairwise
 import cv2
 import numpy as np
 
-from .calibrated_tracks import project
-from .config import DEFAULT_SEED
+from ..config import DEFAULT_SEED
+from .tracks import project
 
 
 def fit_similarity(source, target):

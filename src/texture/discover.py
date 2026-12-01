@@ -9,15 +9,15 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from gamesplat.calibrated_tracks import (
+from ..config import DEFAULT_SEED
+from .matching import repeat_hypotheses, verify_in_reserved_frames
+from .tracks import (
     camera_stations,
     extract,
     pack_tracks,
     track_features,
     view_graph,
 )
-from gamesplat.config import DEFAULT_SEED
-from gamesplat.repeat_registration import repeat_hypotheses, verify_in_reserved_frames
 
 MAX_DISCOVERY_FRAMES = 700
 

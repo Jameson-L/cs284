@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 import torch
 
-from gamesplat.ns.gaussian_transform import (
+from .transform import (
     HarmonicRotation,
     quaternion_matrix,
     quaternion_product,

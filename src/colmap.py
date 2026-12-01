@@ -1,10 +1,45 @@
-"""Convert an undistorted COLMAP text model into Nerfstudio training metadata."""
+"""Validate calibrated datasets and convert COLMAP text models."""
 
+import hashlib
+import json
 from pathlib import Path
 
 import numpy as np
 
 from .io import write_json
+
+
+def require_dataset(dataset: Path) -> Path:
+    """Return a calibrated dataset directory in either supported layout."""
+    dataset = Path(dataset).resolve()
+    transforms = dataset / "transforms.json"
+    if transforms.is_file():
+        try:
+            frames = json.loads(transforms.read_text()).get("frames", [])
+        except json.JSONDecodeError as error:
+            raise ValueError("Dataset transforms.json is invalid JSON") from error
+        if not frames:
+            raise ValueError("Dataset transforms.json contains no calibrated frames")
+        return dataset
+    sparse = dataset / "sparse" / "0"
+    if not ((dataset / "images").is_dir() and (sparse / "cameras.txt").is_file()
+            and (sparse / "images.txt").is_file()):
+        raise ValueError("Dataset must contain transforms.json or native COLMAP text files in images/ and sparse/0")
+    return dataset
+
+
+def dataset_sha256(dataset: Path) -> str:
+    """Hash the calibration files that define the fixed training cameras."""
+    dataset = require_dataset(dataset)
+    paths = [dataset / "transforms.json"] if (dataset / "transforms.json").is_file() else sorted(
+        path for path in (dataset / "sparse" / "0").iterdir()
+        if path.name.startswith(("cameras.", "images.", "points3D."))
+    )
+    digest = hashlib.sha256()
+    for path in paths:
+        digest.update(path.name.encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
 
 
 def _camera_to_world(qvec, tvec):

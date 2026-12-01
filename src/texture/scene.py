@@ -6,8 +6,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from gamesplat.projection import pixel_project
-from gamesplat.texture import resolve_manifest_path
+from ..io import resolve_manifest_path
+from ..projection import pixel_project
 
 
 class TextureScene:

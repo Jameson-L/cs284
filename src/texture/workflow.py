@@ -1,6 +1,9 @@
-"""Run automatic 3D repeat transfer as a texture refinement method."""
+"""Discover repeats, fit texture methods, and score one baseline."""
 
 import copy
+import json
+import time
+from dataclasses import asdict
 from pathlib import Path
 
 import cv2
@@ -8,16 +11,76 @@ import numpy as np
 import torch
 import yaml
 
-from gamesplat.gaussian_ply import write_gaussian_ply
-from gamesplat.ns.continuation import continue_splatfacto, gaussian_prefix
-from gamesplat.ns.rgb_repeat_discovery import discover_rgb_repeats
-from gamesplat.ns.rgb_repeat_fit import fit_rgb_repeats
-from gamesplat.ns.texture_scene import TextureScene
-from gamesplat.pipeline import dataset_sha256
-from gamesplat.texture import file_sha256
+from ..checkpoint import gaussian_prefix, latest_checkpoint, load_checkpoint
+from ..colmap import dataset_sha256
+from ..io import file_sha256, resolve_manifest_path, write_json
+from ..ply import write_gaussian_ply
+from ..render import render_flythrough
+from .continuation import continue_splatfacto
+from .discover import discover_rgb_repeats
+from .fit import fit_rgb_repeats
+from .scene import TextureScene
 
 
-def refine_rgb_texture(run_dir, manifest, output, cfg, *, dataset, source):
+def run_texture(run_dir, cfg):
+    """Compare the configured texture methods on one completed baseline."""
+    if cfg is None or not cfg.methods:
+        raise ValueError("Select at least one method in texture.methods")
+    cfg.validate()
+    run_dir = Path(run_dir).resolve()
+    if not run_dir.is_dir():
+        raise FileNotFoundError(f"Baseline run directory does not exist: {run_dir}")
+    manifest_path = run_dir / "run.json"
+    manifest = json.loads(manifest_path.read_text())
+    if manifest.get("status") != "complete":
+        raise ValueError("Texture refinement requires a completed source reconstruction")
+    if not manifest.get("dataset") or not manifest.get("config_path"):
+        raise ValueError("The baseline run manifest must record the dataset and Nerfstudio config paths")
+    dataset = resolve_manifest_path(run_dir, manifest["dataset"])
+    transforms = dataset / "transforms.json"
+    if not transforms.is_file():
+        raise FileNotFoundError(f"Texture refinement requires dataset calibration at {transforms}")
+    source_config = resolve_manifest_path(run_dir, manifest["config_path"])
+    if not source_config.is_file():
+        raise FileNotFoundError(f"Nerfstudio config file does not exist: {source_config}")
+    source = latest_checkpoint(source_config)
+
+    output = run_dir / "texture"
+    report_path = output / "report.json"
+    outputs = [output / arm for method in cfg.methods for arm in (method, f"{method}_control")]
+    outputs.extend((report_path, output / "validation.json", output / "test.json"))
+    conflicts = [str(path) for path in outputs if path.exists() or path.is_symlink()]
+    if conflicts:
+        raise FileExistsError(f"Texture output already exists: {', '.join(conflicts)}")
+    output.mkdir(exist_ok=True)
+    report = {"status": "running", "configuration": asdict(cfg),
+              "source_run_dir": str(run_dir), "source_manifest_sha256": file_sha256(manifest_path),
+              "output": str(output), "report_path": str(report_path)}
+    write_json(report_path, report, exclusive=True)
+    start = time.monotonic()
+    try:
+        fit_report, regions = _fit_methods(run_dir, manifest, output, cfg, dataset=dataset, source=source)
+        report.update(fit_report)
+        complete = {method: fit for method, fit in report["methods"].items() if fit["status"] == "complete"}
+        if complete:
+            from .score import score_texture
+
+            report["scores"] = score_texture(run_dir, output, complete, report["controls"], regions)
+        for method, fit in complete.items():
+            fit.update(render_flythrough(Path(fit["config_path"]), output / method))
+        if report["source_manifest_sha256"] != file_sha256(manifest_path):
+            raise RuntimeError("Source run changed during texture refinement")
+        report.update(status="complete" if complete else "skipped", elapsed_seconds=time.monotonic()-start)
+        write_json(report_path, report)
+    except Exception as exc:
+        report.update(status="failed", error=f"{type(exc).__name__}: {exc}",
+                      elapsed_seconds=time.monotonic()-start)
+        write_json(report_path, report)
+        raise
+    return report
+
+
+def _fit_methods(run_dir, manifest, output, cfg, *, dataset, source):
     cv2.setNumThreads(1)
     dataset_hash = dataset_sha256(dataset)
     if "dataset_sha256" in manifest and dataset_hash != manifest["dataset_sha256"]:
@@ -153,7 +216,7 @@ def _write_inference_checkpoint(data, values, output):
     config.data = data.dataset_path.resolve()
     directory = config.get_checkpoint_dir()
     directory.mkdir(parents=True)
-    checkpoint = torch.load(data.checkpoint_path, map_location="cpu", weights_only=False)
+    checkpoint = load_checkpoint(data.checkpoint_path)
     state = checkpoint["pipeline"].copy()
     prefix = gaussian_prefix(state)
     for key, value in values.items():

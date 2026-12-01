@@ -75,7 +75,7 @@ if __name__ == "__main__":
         editable = torch.load(options.editable_gaussians, map_location="cpu", weights_only=True)
         freeze_outside_rows(trainer, editable)
         if options.donor_guidance is not None:
-            from gamesplat.ns.donor_guidance import add_donor_guidance
+            from .guidance import add_donor_guidance
 
             specification = torch.load(options.donor_guidance, map_location="cpu", weights_only=True)
             add_donor_guidance(trainer.pipeline.model, specification, editable)

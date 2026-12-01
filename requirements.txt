@@ -1,8 +1,0 @@
-# Local preparation and Modal client. CUDA/Nerfstudio live in Modal.
--e .
-numpy==1.26.4
-opencv-python-headless==4.10.0.84
-Pillow==11.1.0
-PyYAML==6.0.2
-modal>=1.0,<2
-ruff>=0.9,<1

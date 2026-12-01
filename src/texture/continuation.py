@@ -3,33 +3,12 @@
 import sys
 
 import torch
-import yaml
 
-from gamesplat.config import Config, TrainConfig
-from gamesplat.gaussian_ply import write_gaussian_ply
-from gamesplat.io import run
-from gamesplat.pipeline import training_command
-from gamesplat.texture import file_sha256
-
-
-def gaussian_prefix(pipeline):
-    (prefix,) = (key[: -len("means")] for key in pipeline if key.endswith("gauss_params.means"))
-    return prefix
-
-
-def gaussian_values(pipeline):
-    prefix = gaussian_prefix(pipeline)
-    return {key[len(prefix):]: tensor.numpy() for key, tensor in pipeline.items() if key.startswith(prefix)}
-
-
-def set_render_checkpoint(config_path, checkpoint, step):
-    """Point the generated Nerfstudio config at the finished checkpoint."""
-    config = yaml.unsafe_load(config_path.read_text())
-    config.load_dir = checkpoint.parent
-    config.load_step = step
-    pending = config_path.with_suffix(".tmp")
-    pending.write_text(yaml.dump(config))
-    pending.replace(config_path)
+from ..baseline import training_command
+from ..checkpoint import gaussian_prefix, gaussian_values, load_checkpoint, set_render_checkpoint
+from ..config import Config, TrainConfig
+from ..io import file_sha256, run
+from ..ply import write_gaussian_ply
 
 
 def append_donor_gaussians(state, additions):
@@ -66,7 +45,7 @@ def continue_splatfacto(
         if not torch.isin(color_rows, editable_rows).all():
             raise ValueError("Color initialization rows must be within the editable receiver mask")
     if additions is not None or initial_base_color is not None:
-        state = torch.load(source, map_location="cpu", weights_only=False)
+        state = load_checkpoint(source)
         if additions is not None:
             append_donor_gaussians(state, additions)
         else:
@@ -89,7 +68,7 @@ def continue_splatfacto(
     command = [
         sys.executable,
         "-m",
-        "gamesplat.ns.resume_splatfacto",
+        "gamesplat.texture.resume",
         *args,
         "--load-dir",
         str(input_path.parent),
@@ -111,8 +90,8 @@ def continue_splatfacto(
     (config,) = (output / "outputs").rglob("config.yml")
     final_step = start_step + steps
     checkpoint = config.parent / "nerfstudio_models" / f"step-{final_step:09d}.ckpt"
-    original = torch.load(input_path, map_location="cpu", weights_only=False)
-    saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
+    original = load_checkpoint(input_path)
+    saved = load_checkpoint(checkpoint)
     prefix = gaussian_prefix(saved["pipeline"])
     if saved["step"] != final_step or not saved["optimizers"] or not saved["schedulers"]:
         raise ValueError("Continuation failed to save the final optimizer and scheduler state")

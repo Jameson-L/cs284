@@ -6,10 +6,10 @@ import cv2
 import numpy as np
 import torch
 
-from gamesplat.config import TRANSFER_STRENGTHS
-from gamesplat.ns.gaussian_transform import transform_gaussians
-from gamesplat.ns.texture_scene import crop_camera
-from gamesplat.projection import pixel_project
+from ..config import TRANSFER_STRENGTHS
+from ..projection import pixel_project
+from .scene import crop_camera
+from .transform import transform_gaussians
 
 
 def _visibility_batch(data, i, world):
@@ -86,7 +86,7 @@ def score_repeat_crops(data, values, batches):
 
 def _fit_union_pairs(data, original, pairs, cfg):
     """Fit disjoint repeat pairs with one model and one matched crop schedule."""
-    from gamesplat.ns.repeat_template import fit_union
+    from .union import fit_union
 
     print(f"Fitting union for {len(pairs)} disjoint 3D repeats", flush=True)
     fitted, details, control, control_details = fit_union(data, original, pairs, cfg)

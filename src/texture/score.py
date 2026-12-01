@@ -7,11 +7,10 @@ import cv2
 import numpy as np
 import torch
 
-from gamesplat.gaussian_ply import read_gaussian_ply
-from gamesplat.io import write_json
-from gamesplat.ns.texture_scene import TextureScene
-from gamesplat.projection import pixel_project
-from gamesplat.texture import resolve_manifest_path
+from ..io import resolve_manifest_path, write_json
+from ..ply import read_gaussian_ply
+from ..projection import pixel_project
+from .scene import TextureScene
 
 
 def _masked_mse(prediction, target, mask):

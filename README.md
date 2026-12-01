@@ -26,7 +26,7 @@ calibrated dataset once, then pass a YAML config for each run.
 ```bash
 python3.11 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements.txt
+python -m pip install -e ".[modal]"
 modal setup
 
 modal run modal_app.py --action upload --dataset data/scene --scene scene
@@ -39,11 +39,11 @@ the run directory from the dataset and config.
 
 ## Run locally
 
-On a CUDA machine, install `requirements.txt` and `requirements-gpu.txt`.
-Install the PyTorch and torchvision CUDA wheels used in `modal_app.py`
-before the rest of the GPU dependencies. Rendering requires FFmpeg.
+On a CUDA machine, install the `gpu` extra using the CUDA 12.1 PyTorch wheel
+index. Rendering requires FFmpeg.
 
 ```bash
+python -m pip install -e ".[gpu]" --extra-index-url https://download.pytorch.org/whl/cu121
 python run.py --dataset data/scene --config configs/default.yaml
 ```
 
