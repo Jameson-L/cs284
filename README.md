@@ -14,21 +14,7 @@ For your own scene, provide undistorted images and a Nerfstudio
 GameSplat splits COLMAP input automatically. For a separate Nerfstudio test
 split, declare `train_filenames`, `val_filenames`, and `test_filenames`.
 
-## Run on Modal
-
-Set up the client and upload each scene once.
-
-```bash
-python3.11 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e ".[modal]"
-modal setup
-
-modal run modal_app.py --action upload --dataset data/scene --scene scene
-modal run --detach modal_app.py --action run --scene scene --config configs/default.yaml
-```
-
-## Run locally
+## Run
 
 Use Python 3.11 on a CUDA machine with FFmpeg.
 
@@ -64,12 +50,7 @@ their transfer targets.
 ## Outputs
 
 GameSplat derives a run ID from the scene and config and requires a new run
-directory. Local runs use `runs/<run-id>/`. Modal runs use
-`/runs/<scene>/<run-id>/` on the `gamesplat-data` volume.
-
-```bash
-modal volume get gamesplat-data /runs/scene/RUN_ID
-```
+directory under `runs/<run-id>/`.
 
 ```text
 <run-id>/
