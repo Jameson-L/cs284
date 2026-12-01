@@ -3,7 +3,4 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 .ruff_cache/
-data/
-outputs/
-*.mp4
 .DS_Store

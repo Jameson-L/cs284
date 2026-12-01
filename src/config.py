@@ -30,10 +30,8 @@ class TextureConfig:
     """Refinement using repeated 3D regions found in calibrated training views."""
 
     methods: list[str] = field(default_factory=list)
-    repeat_maximum_frames: int = 700
     seed: int = DEFAULT_SEED
     refinement_iterations: int = 2000
-    freeze: bool = True
     guidance_weight: float = 0.0
 
     def validate(self):
@@ -43,17 +41,13 @@ class TextureConfig:
             raise ValueError("texture.methods must not contain duplicates")
         if type(self.seed) is not int or self.seed < 0:
             raise ValueError("texture.seed must be a non-negative integer")
-        if type(self.repeat_maximum_frames) is not int or self.repeat_maximum_frames < 3:
-            raise ValueError("texture.repeat_maximum_frames must be an integer of at least 3")
         if type(self.refinement_iterations) is not int or self.refinement_iterations < 1:
             raise ValueError("texture.refinement_iterations must be a positive integer")
-        if type(self.freeze) is not bool:
-            raise ValueError("texture.freeze must be a boolean")
         if (type(self.guidance_weight) not in (int, float) or not isfinite(self.guidance_weight)
                 or self.guidance_weight < 0):
             raise ValueError("texture.guidance_weight must be a finite non-negative number")
-        if self.guidance_weight and (not self.freeze or not ({"color", "donor"} & set(self.methods))):
-            raise ValueError("Positive guidance requires a frozen color or donor method")
+        if self.guidance_weight and not ({"color", "donor"} & set(self.methods)):
+            raise ValueError("Positive guidance requires the color or donor method")
         return self
 
 

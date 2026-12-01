@@ -30,7 +30,7 @@ def refine_rgb_texture(run_dir, manifest, output, cfg):
     data = TextureScene(run_dir=run_dir)
     if data.checkpoint_path.resolve() != source:
         raise ValueError("The reconstruction checkpoint differs from the latest checkpoint")
-    tracks, candidates = discover_rgb_repeats(data, cfg.repeat_maximum_frames, seed=cfg.seed)
+    tracks, candidates = discover_rgb_repeats(data, seed=cfg.seed)
     if candidates:
         names = [path.name for path in data.manager.train_dataset.image_filenames]
         if names != tracks["training_names"].tolist():
@@ -72,7 +72,7 @@ def refine_rgb_texture(run_dir, manifest, output, cfg):
         control_name = "control" if len(cfg.methods) == 1 else f"{method}_control"
         method_report.update(status="complete", control=control_name)
         if method in ("color", "donor"):
-            pending[method] = _transfer_parameters(fitted, selection, method, count, cfg.freeze)
+            pending[method] = _transfer_parameters(fitted, selection, method, count)
             method_report["added_splats"] = len(fitted["means"]) - count
         else:
             for side in ("receiver", "donor"):
@@ -101,12 +101,12 @@ def refine_rgb_texture(run_dir, manifest, output, cfg):
     for method, transfer in pending.items():
         steps = cfg.refinement_iterations
         control_name = methods[method]["control"]
-        receiver_rows = transfer["receiver_rows"] if cfg.freeze else None
+        receiver_rows = transfer["receiver_rows"]
         controls[control_name] = continue_splatfacto(
             dataset, source, output / control_name, steps, seed=cfg.seed, editable_rows=receiver_rows,
         )
         editable_rows = receiver_rows
-        if receiver_rows is not None and method == "donor":
+        if method == "donor":
             editable_rows = torch.cat((receiver_rows, transfer["guide"]["rows"]))
         guidance = {**transfer["guide"], "weight": cfg.guidance_weight} if cfg.guidance_weight else None
         methods[method].update(continue_splatfacto(
@@ -118,11 +118,9 @@ def refine_rgb_texture(run_dir, manifest, output, cfg):
     return report, regions
 
 
-def _transfer_parameters(fitted, selection, method, count, freeze):
+def _transfer_parameters(fitted, selection, method, count):
     """Extract CPU initialization and guidance targets for an independently screened transfer."""
-    rows = None
-    if method == "color" or freeze:
-        rows = torch.from_numpy(np.unique(np.concatenate([patch["owned_receiver_ids"] for patch in selection])))
+    rows = torch.from_numpy(np.unique(np.concatenate([patch["owned_receiver_ids"] for patch in selection])))
     if method == "color":
         base = fitted["features_dc"]
         initialization = {"initial_base_color": (rows, base[rows.to(base.device)].detach().cpu())}

@@ -19,8 +19,10 @@ from gamesplat.calibrated_tracks import (
 from gamesplat.config import DEFAULT_SEED
 from gamesplat.repeat_registration import repeat_hypotheses, verify_in_reserved_frames
 
+MAX_DISCOVERY_FRAMES = 700
 
-def discover_rgb_repeats(data, maximum_frames, *, seed=DEFAULT_SEED):
+
+def discover_rgb_repeats(data, *, seed=DEFAULT_SEED):
     # Seed OpenCV's FLANN matching on this thread.
     cv2.setRNGSeed(seed % (2**31))
     dataset = data.dataset_path
@@ -60,13 +62,13 @@ def discover_rgb_repeats(data, maximum_frames, *, seed=DEFAULT_SEED):
     development_frames = np.flatnonzero(stations % 5 == 2)
     available = np.setdiff1d(np.arange(len(files)), development_frames)
     groups = [available[stations[available] == i] for i in np.unique(stations[available])]
-    if len(available) <= maximum_frames:
+    if len(available) <= MAX_DISCOVERY_FRAMES:
         discovery_frames = available
     else:
-        if len(groups) > maximum_frames:
-            sampled = np.linspace(0, len(groups) - 1, maximum_frames).round().astype(int)
+        if len(groups) > MAX_DISCOVERY_FRAMES:
+            sampled = np.linspace(0, len(groups) - 1, MAX_DISCOVERY_FRAMES).round().astype(int)
             groups = [groups[i] for i in sampled]
-        per_station = max(1, maximum_frames // len(groups))
+        per_station = max(1, MAX_DISCOVERY_FRAMES // len(groups))
         discovery_frames = np.concatenate(
             [
                 group[

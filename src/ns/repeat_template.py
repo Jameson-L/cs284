@@ -189,14 +189,14 @@ def fit_union(data, original, pairs, cfg):
     groups.append({"params": pose, "lr": .001})
     fitted = _fit_crops(
         data.model, shared, torch.optim.Adam(groups),
-        batches, references, schedule, original, cfg.freeze, label="union",
+        batches, references, schedule, original, label="union",
     )
     donor_steps = int(np.count_nonzero(np.asarray(donor_crops)[schedule]))
     protocol = {
         "seed": cfg.seed, "additional_steps": iterations, "donor_crop_steps": donor_steps,
         "receiver_crop_steps": iterations - donor_steps,
         "schedule_sha256": hashlib.sha256(schedule.astype("<i8").tobytes()).hexdigest(),
-        "frozen_gaussians": int(retained.sum()) if cfg.freeze else 0,
+        "frozen_gaussians": int(retained.sum()),
     }
     details = {
         **protocol,
@@ -219,50 +219,31 @@ def fit_union(data, original, pairs, cfg):
                            [delta["features_rest"] for delta in deltas])
     control = _fit_crops(
         data.model, independent, torch.optim.Adam(groups), batches, references, schedule, original,
-        cfg.freeze, label="union control",
+        label="union control",
     )
     control_details = {
         **protocol,
         "exported_gaussians": len(control["means"]),
     }
-    if cfg.freeze:
-        for result in (fitted, control):
-            for key, base in background.items():
-                if not torch.equal(result[key][:len(base)], base):
-                    raise RuntimeError(f"Fitting changed the frozen {key} rows")
+    for result in (fitted, control):
+        for key, base in background.items():
+            if not torch.equal(result[key][:len(base)], base):
+                raise RuntimeError(f"Fitting changed the frozen {key} rows")
     return fitted, details, control, control_details
 
 
-def _fit_crops(model, scene, patch_optimizer, batches, references, schedule, original, freeze, *, label):
+def _fit_crops(model, scene, optimizer, batches, references, schedule, original, *, label):
     old = model.gauss_params
-    background_optimizer = None
-    if not freeze:
-        scene.background = torch.nn.ParameterDict({
-            key: torch.nn.Parameter(value.clone()) for key, value in scene.background.items()
-        })
-        background_optimizer = torch.optim.Adam([
-            {"params": [scene.background["means"]], "lr": .00016},
-            {"params": [scene.background[key] for key in GEOMETRY[1:]], "lr": .003},
-            {"params": [scene.background["features_dc"]], "lr": .002},
-            {"params": [scene.background["features_rest"]], "lr": .0002},
-        ])
-    optimizers = [patch_optimizer]
-    if background_optimizer is not None:
-        optimizers.append(background_optimizer)
-    rates = {
-        optimizer: [group["lr"] for group in optimizer.param_groups]
-        for optimizer in optimizers
-    }
+    rates = [group["lr"] for group in optimizer.param_groups]
     iterations = len(schedule)
     try:
         model.gauss_params = scene
         for step, index in enumerate(schedule):
             batch = batches[index]
             decay = 1 - .9 * step / iterations
-            for optimizer in optimizers:
-                for group, rate in zip(optimizer.param_groups, rates[optimizer]):
-                    group["lr"] = rate * decay
-                optimizer.zero_grad(set_to_none=True)
+            for group, rate in zip(optimizer.param_groups, rates):
+                group["lr"] = rate * decay
+            optimizer.zero_grad(set_to_none=True)
             prediction = model.get_outputs(batch["camera"])["rgb"]
             roi = batch["roi"]
             photo = ((prediction - batch["image"]).square() * roi).sum()
@@ -271,8 +252,7 @@ def _fit_crops(model, scene, patch_optimizer, batches, references, schedule, ori
             if not torch.isfinite(loss):
                 raise ValueError(f"Nonfinite {label} objective")
             loss.backward()
-            for optimizer in optimizers:
-                optimizer.step()
+            optimizer.step()
             if (step + 1) % 500 == 0:
                 print(f"{label} step {step + 1}/{iterations}: loss {loss.item():.6g}", flush=True)
         with torch.no_grad():

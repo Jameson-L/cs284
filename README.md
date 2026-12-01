@@ -56,17 +56,16 @@ train:
 
 texture:
   methods: [color, donor, union]
-  repeat_maximum_frames: 700
   seed: 42
   refinement_iterations: 2000
-  freeze: true
   guidance_weight: 0.0
 ```
 
 All three methods use automatically verified 3D repeat matches and start from
-the original baseline. By default, each method and its control freeze all
-splats outside the edited regions. Use `methods: [color]` to run color-only
-refinement on its own.
+the original baseline. The matcher uses up to 700 training frames for discovery
+and keeps up to 90 verified pairs. Each method and its control freeze all splats
+outside the edited regions. Use `methods: [color]` to run color-only refinement
+on its own.
 
 `train.seed` controls baseline training. `texture.seed` controls the entire
 post-baseline pipeline, from repeat discovery and selection through refinement
@@ -98,13 +97,11 @@ those that improve a majority of reserved training views. A patch must reduce
 pooled error by more than 0.5%. After resolving overlaps, each method rechecks
 the selected edits together.
 
-With `freeze: true`, set a positive `texture.guidance_weight` to penalize
-movement away from the transfer targets during Splatfacto refinement. The
-penalty applies to the transferred base color for `color` and to the donor
-seeds' color and geometry for `donor`. The default weight of zero uses the
-transfer as initialization, followed by ordinary Splatfacto refinement.
-Set `texture.freeze: false` with guidance weight zero to also refine the
-surrounding splats in each method and its control.
+Set a positive `texture.guidance_weight` to penalize movement away from the
+transfer targets during Splatfacto refinement. The penalty applies to the
+transferred base color for `color` and to the added splats' color and geometry
+for `donor`. The default weight of zero uses the transfer as initialization
+and refines the editable splats using the standard Splatfacto loss.
 
 ## Outputs
 

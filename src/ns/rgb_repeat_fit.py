@@ -321,7 +321,7 @@ def _fit_union_repeats(ownership, ranked, coverage, cfg):
     return fitted, selection, {**report, "fit": details}, control
 
 
-def _fit_transfer_repeats(ownership, ranked, coverage, method, cfg):
+def _fit_transfer_repeats(ownership, ranked, coverage, method):
     from scipy.spatial import cKDTree
 
     data, original, positions = ownership.data, ownership.original, ownership.positions
@@ -458,7 +458,7 @@ def _fit_transfer_repeats(ownership, ranked, coverage, method, cfg):
     }
     if not selected:
         return None, [], report, None
-    if cfg.freeze and not color_only:
+    if not color_only:
         for edit in selected:
             edit["owned_receiver_ids"] = ownership.find(edit["world"], edit["train"])
         if not any(len(edit["owned_receiver_ids"]) for edit in selected):
@@ -473,4 +473,4 @@ def fit_rgb_repeats(data, tracks, candidates, method, cfg):
     ranked, coverage = _rank_repeats(ownership, tracks, candidates)
     if method == "union":
         return _fit_union_repeats(ownership, ranked, coverage, cfg)
-    return _fit_transfer_repeats(ownership, ranked, coverage, method, cfg)
+    return _fit_transfer_repeats(ownership, ranked, coverage, method)

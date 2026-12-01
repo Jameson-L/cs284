@@ -2,7 +2,6 @@
 
 import sys
 
-import numpy as np
 import torch
 import yaml
 
@@ -50,7 +49,7 @@ def append_donor_gaussians(state, additions):
 
 
 def continue_splatfacto(
-    dataset, source, output, steps, additions=None, *, seed, editable_rows=None,
+    dataset, source, output, steps, additions=None, *, seed, editable_rows,
     initial_base_color=None, donor_guidance=None,
 ):
     """Return the final checkpoint, config and full, unfiltered Gaussian PLY."""
@@ -58,13 +57,13 @@ def continue_splatfacto(
     source_hash = file_sha256(source)
     input_path = source
     start_step = int(source.stem.removeprefix("step-"))
-    if donor_guidance is not None and editable_rows is None:
-        raise ValueError("Donor guidance requires an editable Gaussian mask")
+    if editable_rows is None:
+        raise ValueError("Texture continuation requires editable Gaussian rows")
     if additions is not None and initial_base_color is not None:
         raise ValueError("Choose either donor seeds or receiver base-color initialization")
     if initial_base_color is not None:
         color_rows, colors = initial_base_color
-        if editable_rows is not None and not torch.isin(color_rows, editable_rows).all():
+        if not torch.isin(color_rows, editable_rows).all():
             raise ValueError("Color initialization rows must be within the editable receiver mask")
     if additions is not None or initial_base_color is not None:
         state = torch.load(source, map_location="cpu", weights_only=False)
@@ -99,11 +98,10 @@ def continue_splatfacto(
         "--load-scheduler",
         "True",
     ]
-    if editable_rows is not None:
-        editable_path = output / "editable_rows.pt"
-        output.mkdir(parents=True, exist_ok=True)
-        torch.save(editable_rows, editable_path)
-        command.extend(("--editable-gaussians", str(editable_path)))
+    editable_path = output / "editable_rows.pt"
+    output.mkdir(parents=True, exist_ok=True)
+    torch.save(editable_rows, editable_path)
+    command.extend(("--editable-gaussians", str(editable_path)))
     if donor_guidance is not None:
         guidance_path = output / "donor_guidance.pt"
         torch.save(donor_guidance, guidance_path)
@@ -119,27 +117,18 @@ def continue_splatfacto(
     if saved["step"] != final_step or not saved["optimizers"] or not saved["schedulers"]:
         raise ValueError("Continuation failed to save the final optimizer and scheduler state")
     values = gaussian_values(saved["pipeline"])
-    if editable_rows is None and any(
-        np.array_equal(values[field], original["pipeline"][prefix + field].numpy())
-        for field in ("means", "features_dc")
-    ):
-        raise ValueError("Continuation did not update the restored Gaussian parameters")
-
-    result = {}
-    if editable_rows is not None:
-        initial = original["pipeline"]
-        final = saved["pipeline"]
-        frozen = torch.ones(len(initial[prefix + "means"]), dtype=torch.bool)
-        frozen[editable_rows] = False
-        for field in values:
-            key = prefix + field
-            if initial[key].shape != final[key].shape or not torch.equal(
-                initial[key][frozen].contiguous().view(torch.uint8),
-                final[key][frozen].contiguous().view(torch.uint8),
-            ):
-                raise ValueError(f"Frozen Gaussian rows changed in {field}")
-        result.update(editable_gaussians=len(editable_rows), frozen_gaussians=int(frozen.sum()))
-        editable_path.unlink()
+    initial = original["pipeline"]
+    final = saved["pipeline"]
+    frozen = torch.ones(len(initial[prefix + "means"]), dtype=torch.bool)
+    frozen[editable_rows] = False
+    for field in values:
+        key = prefix + field
+        if initial[key].shape != final[key].shape or not torch.equal(
+            initial[key][frozen].contiguous().view(torch.uint8),
+            final[key][frozen].contiguous().view(torch.uint8),
+        ):
+            raise ValueError(f"Frozen Gaussian rows changed in {field}")
+    editable_path.unlink()
 
     ply = output / "splat.ply"
     write_gaussian_ply(ply, values)
@@ -150,7 +139,8 @@ def continue_splatfacto(
         input_path.unlink()
         input_path.parent.rmdir()
     return {
-        **result,
+        "editable_gaussians": len(editable_rows),
+        "frozen_gaussians": int(frozen.sum()),
         "source_checkpoint_sha256": source_hash,
         "effective_checkpoint_sha256": effective_source_hash,
         "additional_steps": steps,
