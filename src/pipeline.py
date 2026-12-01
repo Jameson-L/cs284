@@ -51,6 +51,17 @@ def dataset_sha256(dataset: Path) -> str:
     return digest.hexdigest()
 
 
+def workflow_name(dataset_name: str, cfg: Config) -> str:
+    """Name a run from its dataset and effective training and refinement settings."""
+    name = f"{dataset_name}-{cfg.train.seed}-{cfg.train.iterations}"
+    texture = cfg.texture
+    if texture is None or not texture.methods:
+        return f"{name}-baseline"
+    methods = "-".join(texture.methods)
+    guidance = float(texture.guidance_weight) or 0.0
+    return f"{name}-{methods}-{texture.seed}-{texture.iterations}-{guidance}"
+
+
 def run_workflow(dataset: Path, run_dir: Path, cfg: Config) -> dict:
     """Train and render the baseline, then fit and compare configured texture methods."""
     cfg.validate()
@@ -59,9 +70,9 @@ def run_workflow(dataset: Path, run_dir: Path, cfg: Config) -> dict:
         raise ValueError("Dataset and run directory must be separate, non-nested paths")
     manifest_path = run_dir.with_name(run_dir.name + "-workflow.json")
     if run_dir.exists() or manifest_path.exists():
-        raise FileExistsError("Workflow already exists; use a new run directory")
+        raise FileExistsError(f"Workflow already exists at {run_dir}")
     state = {"status": "running", "current_stage": "train"}
-    write_json(manifest_path, state)
+    write_json(manifest_path, state, exclusive=True)
     try:
         manifest = train(dataset, run_dir, cfg)
         state["current_stage"] = "baseline_artifacts"
@@ -77,7 +88,7 @@ def run_workflow(dataset: Path, run_dir: Path, cfg: Config) -> dict:
 
             state["current_stage"] = "texture"
             write_json(manifest_path, state)
-            comparison = run_texture(run_dir, cfg.texture, run_dir / "texture")
+            comparison = run_texture(run_dir, cfg.texture)
             state["texture"] = {"status": comparison["status"], "report_path": comparison["report_path"]}
     except Exception as exc:
         state.update(status="failed", error=f"{type(exc).__name__}: {exc}")
@@ -138,7 +149,7 @@ def train(dataset: Path, run_dir: Path, cfg: Config) -> dict:
 
 def latest_checkpoint(config_path: Path) -> Path:
     checkpoints = config_path.parent / "nerfstudio_models"
-    source = max(checkpoints.glob("step-*.ckpt"), default=None)
+    source = max((path for path in checkpoints.glob("step-*.ckpt") if path.is_file()), default=None)
     if source is None:
         raise FileNotFoundError(f"No Splatfacto checkpoint in {checkpoints}")
     return source

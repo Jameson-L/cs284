@@ -1,8 +1,9 @@
 train:
-  iterations: 30000
   seed: 42
+  iterations: 30000
 
 texture:
-  methods: [donor]
+  methods: [color, donor, union]
   seed: 42
   iterations: 2000
+  guidance_weight: 0.0

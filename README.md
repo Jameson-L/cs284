@@ -6,6 +6,12 @@ standard Gaussian-splat PLY and renders an MP4 flythrough when possible.
 
 ## Input
 
+The Stronghold, sparse Stronghold, and Winery datasets are available as ZIP
+archives. Extract a scene folder before passing it to `--dataset`.
+[Download the datasets from GitHub Releases](https://github.com/Jameson-L/cs284/releases).
+
+The per-run results for all three scenes are in [`data/`](data/).
+
 Provide undistorted images and camera poses as a Nerfstudio `transforms.json`
 dataset or a COLMAP text model in `sparse/0/` alongside `images/`. GameSplat
 converts COLMAP text input and creates train, validation, and test splits.
@@ -15,7 +21,7 @@ For a Nerfstudio dataset, declare `train_filenames`, `val_filenames`, and
 ## Run on Modal
 
 Install the client with Python 3.11 and sign in with `modal setup`. Upload a
-calibrated dataset once, then choose a new run ID for each baseline.
+calibrated dataset once, then pass a YAML config for each run.
 
 ```bash
 python3.11 -m venv .venv
@@ -24,13 +30,12 @@ python -m pip install -r requirements.txt
 modal setup
 
 modal run modal_app.py --action upload --dataset data/scene --scene scene
-modal run --detach modal_app.py --action run --scene scene --run-id first
-modal run --detach modal_app.py --action texture --scene scene --run-id first --config configs/default.yaml
+modal run --detach modal_app.py --action run --scene scene --config configs/default.yaml
 ```
 
-`run` uses only the baseline by default. Pass `--config` to select texture
-methods in the same job. `texture` compares selected methods on an existing
-baseline. Use `--texture-output` to name another comparison on the same run.
+`run` requires `--config`. Include a `texture` section to train and refine in
+one job. Omit the `texture` section for baseline-only training. GameSplat derives
+the run directory from the dataset and config.
 
 ## Run locally
 
@@ -39,8 +44,7 @@ Install the PyTorch and torchvision CUDA wheels used in `modal_app.py`
 before the rest of the GPU dependencies. Rendering requires FFmpeg.
 
 ```bash
-gamesplat run --dataset data/scene --run-dir runs/first
-gamesplat texture --run-dir runs/first --config configs/default.yaml
+python run.py --dataset data/scene --config configs/default.yaml
 ```
 
 Flythroughs interpolate the training cameras.
@@ -69,8 +73,7 @@ on its own.
 
 `train.seed` controls baseline training. `texture.seed` controls the entire
 post-baseline pipeline, from repeat discovery and selection through refinement
-and its matched controls. Both default to 42. Change `texture.seed` to repeat
-those stages on the same trained baseline.
+and its matched controls. Both default to 42.
 
 - `color` edits the base color of existing receiver splats. It screens matches
   on reserved training views using only the base-color edit and chooses a blend
@@ -106,12 +109,12 @@ and refines the editable splats using the standard Splatfacto loss.
 ## Outputs
 
 - `run` exports `baseline/splat.ply` and renders `baseline/flythrough.mp4`.
-- Each completed texture method exports `splat.ply` and renders `flythrough.mp4`
-  in its own directory, such as `texture/donor/`. A standalone `texture` command
-  puts the comparison in its own directory, such as `texture/donor-union/`.
-- A single-method comparison writes `control/splat.ply`. With multiple
-  methods, each completed method writes a control such as
-  `color_control/splat.ply`. `report.json` records the controls, method
+- The refinement stage puts the comparison report and score files in the run's
+  `texture/` directory. Each completed method writes its artifacts in a
+  subdirectory such as `texture/donor/`. Its matched control goes in
+  `texture/donor_control/`.
+- Texture refinement stops if any selected method or control directory, report,
+  or score file already exists. `report.json` records the controls, method
   status, skip reasons, and score files. A flythrough failure is recorded in
   the workflow or texture report and texture scoring can still complete.
 - Scoring writes `validation.json` and, with a separate declared test split,

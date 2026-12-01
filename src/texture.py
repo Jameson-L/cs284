@@ -1,4 +1,4 @@
-"""Public texture-stage orchestration; importing this module needs no GPU stack."""
+"""Texture-stage orchestration with lazy GPU imports."""
 
 import hashlib
 import json
@@ -27,29 +27,48 @@ def resolve_manifest_path(run_dir, value):
     raise FileNotFoundError(f"Source run path does not exist: {value}")
 
 
-def run_texture(run_dir, cfg, output=None):
+def run_texture(run_dir, cfg):
     """Compare the configured texture methods on one completed baseline."""
+    from .pipeline import latest_checkpoint, render_flythrough
+
     if cfg is None or not cfg.methods:
         raise ValueError("Select at least one method in texture.methods")
     cfg.validate()
     run_dir = Path(run_dir).resolve()
+    if not run_dir.is_dir():
+        raise FileNotFoundError(f"Baseline run directory does not exist: {run_dir}")
     manifest_path = run_dir/"run.json"
     manifest = json.loads(manifest_path.read_text())
     if manifest.get("status") != "complete":
         raise ValueError("Texture refinement requires a completed source reconstruction")
-    output = Path(output).resolve() if output is not None else run_dir / "texture" / "-".join(cfg.methods)
-    output.mkdir(parents=True, exist_ok=False)
-    report_path = output/"report.json"
+    if not manifest.get("dataset") or not manifest.get("config_path"):
+        raise ValueError("The baseline run manifest must record the dataset and Nerfstudio config paths")
+    dataset = resolve_manifest_path(run_dir, manifest["dataset"])
+    transforms = dataset / "transforms.json"
+    if not transforms.is_file():
+        raise FileNotFoundError(f"Texture refinement requires dataset calibration at {transforms}")
+    source_config = resolve_manifest_path(run_dir, manifest["config_path"])
+    if not source_config.is_file():
+        raise FileNotFoundError(f"Nerfstudio config file does not exist: {source_config}")
+    source = latest_checkpoint(source_config)
+
+    output = run_dir / "texture"
+    report_path = output / "report.json"
+    outputs = [output / arm for method in cfg.methods for arm in (method, f"{method}_control")]
+    outputs.extend((report_path, output / "validation.json", output / "test.json"))
+    conflicts = [str(path) for path in outputs if path.exists() or path.is_symlink()]
+    if conflicts:
+        raise FileExistsError(f"Texture output already exists: {', '.join(conflicts)}")
+    output.mkdir(exist_ok=True)
     report = {"status": "running", "configuration": asdict(cfg),
               "source_run_dir": str(run_dir), "source_manifest_sha256": file_sha256(manifest_path),
               "output": str(output), "report_path": str(report_path)}
-    write_json(report_path, report)
+    write_json(report_path, report, exclusive=True)
     start = time.monotonic()
     try:
         from .ns.rgb_repeat import refine_rgb_texture
-        from .pipeline import render_flythrough
 
-        fit_report, regions = refine_rgb_texture(run_dir, manifest, output, cfg)
+        fit_report, regions = refine_rgb_texture(run_dir, manifest, output, cfg, dataset=dataset, source=source)
         report.update(fit_report)
         complete = {method: fit for method, fit in report["methods"].items() if fit["status"] == "complete"}
         if complete:

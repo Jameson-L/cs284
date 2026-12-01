@@ -13,15 +13,12 @@ from gamesplat.ns.continuation import continue_splatfacto, gaussian_prefix
 from gamesplat.ns.rgb_repeat_discovery import discover_rgb_repeats
 from gamesplat.ns.rgb_repeat_fit import fit_rgb_repeats
 from gamesplat.ns.texture_scene import TextureScene
-from gamesplat.pipeline import dataset_sha256, latest_checkpoint
-from gamesplat.texture import file_sha256, resolve_manifest_path
+from gamesplat.pipeline import dataset_sha256
+from gamesplat.texture import file_sha256
 
 
-def refine_rgb_texture(run_dir, manifest, output, cfg):
+def refine_rgb_texture(run_dir, manifest, output, cfg, *, dataset, source):
     cv2.setNumThreads(1)
-    dataset = resolve_manifest_path(run_dir, manifest["dataset"])
-    source_config = resolve_manifest_path(run_dir, manifest["config_path"])
-    source = latest_checkpoint(source_config)
     dataset_hash = dataset_sha256(dataset)
     if "dataset_sha256" in manifest and dataset_hash != manifest["dataset_sha256"]:
         raise ValueError("The calibrated dataset changed after training")
@@ -69,7 +66,7 @@ def refine_rgb_texture(run_dir, manifest, output, cfg):
         method_output = output / method
         method_output.mkdir()
         method_regions = regions[method] = {method: _scoring_regions(tracks, selection)}
-        control_name = "control" if len(cfg.methods) == 1 else f"{method}_control"
+        control_name = f"{method}_control"
         method_report.update(status="complete", control=control_name)
         if method in ("color", "donor"):
             pending[method] = _transfer_parameters(fitted, selection, method, count)

@@ -4,10 +4,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
-def write_json(path: Path, value):
+def write_json(path: Path, value, *, exclusive=False):
     path.parent.mkdir(parents=True, exist_ok=True)
+    content = json.dumps(value, indent=2, allow_nan=False) + "\n"
+    if exclusive:
+        with path.open("x", encoding="utf-8") as stream:
+            stream.write(content)
+        return
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
+    tmp.write_text(content)
     tmp.replace(path)
 
 

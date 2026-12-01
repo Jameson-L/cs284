@@ -66,9 +66,9 @@ class Config:
         return asdict(self)
 
 
-def load_config(path: Path | None = None) -> Config:
+def load_config(path: Path) -> Config:
     try:
-        raw = yaml.safe_load(path.read_text()) if path is not None else None
+        raw = yaml.safe_load(path.read_text())
     except yaml.YAMLError as error:
         raise ValueError(f"Invalid YAML in {path}: {error}") from error
     return config_from_dict({} if raw is None else raw)
