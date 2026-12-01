@@ -1,27 +1,22 @@
 # GameSplat
 
-GameSplat trains a fixed-pose Gaussian splat from calibrated game frames.
-It can use repeated 3D regions to refine the scene. Each result includes a
-standard Gaussian-splat PLY and renders an MP4 flythrough when possible.
+GameSplat trains a fixed-pose Gaussian splat from calibrated game frames and
+refines it using repeated 3D regions.
 
 ## Input
 
-The Stronghold, sparse Stronghold, and Winery datasets are available as ZIP
-archives. Extract a scene folder before passing it to `--dataset`.
-[Download the datasets from GitHub Releases](https://github.com/Jameson-L/cs284/releases).
+Download the Stronghold, sparse Stronghold, and Winery ZIPs from
+[GitHub Releases](https://github.com/Jameson-L/cs284/releases). Extract a scene
+before passing it to `--dataset`. Per-run results are in [`data/`](data/).
 
-The per-run results for all three scenes are in [`data/`](data/).
-
-Provide undistorted images and camera poses as a Nerfstudio `transforms.json`
-dataset or a COLMAP text model in `sparse/0/` alongside `images/`. GameSplat
-converts COLMAP text input and creates train, validation, and test splits.
-For a Nerfstudio dataset, declare `train_filenames`, `val_filenames`, and
-`test_filenames` to score a separate test split.
+For your own scene, provide undistorted images and a Nerfstudio
+`transforms.json` or a COLMAP text model in `sparse/0/` alongside `images/`.
+GameSplat splits COLMAP input automatically. For a separate Nerfstudio test
+split, declare `train_filenames`, `val_filenames`, and `test_filenames`.
 
 ## Run on Modal
 
-Install the client with Python 3.11 and sign in with `modal setup`. Upload a
-calibrated dataset once, then pass a YAML config for each run.
+Set up the client and upload each scene once.
 
 ```bash
 python3.11 -m venv .venv
@@ -33,30 +28,25 @@ modal run modal_app.py --action upload --dataset data/scene --scene scene
 modal run --detach modal_app.py --action run --scene scene --config configs/default.yaml
 ```
 
-`run` requires `--config`. Include a `texture` section to train and refine in
-one job. Omit the `texture` section for baseline-only training. GameSplat derives
-the run directory from the dataset and config.
-
 ## Run locally
 
-On a CUDA machine, install the `gpu` extra using the CUDA 12.1 PyTorch wheel
-index. Rendering requires FFmpeg.
+Use Python 3.11 on a CUDA machine with FFmpeg.
 
 ```bash
 python -m pip install -e ".[gpu]" --extra-index-url https://download.pytorch.org/whl/cu121
 python run.py --dataset data/scene --config configs/default.yaml
 ```
 
-Flythroughs interpolate the training cameras.
+## Configuration
 
-## Texture configuration
-
-Omit `texture` for baseline-only runs. List the methods to run from the same
-baseline. The baseline defaults to 30,000 steps.
+`--config` is required. Omit `texture` for baseline-only training. The two
+seeds govern baseline training and the full texture stage, respectively.
+[`configs/default.yaml`](configs/default.yaml) runs all three texture methods.
 
 ```yaml
 train:
   seed: 42
+  iterations: 30000
 
 texture:
   methods: [color, donor, union]
@@ -65,59 +55,41 @@ texture:
   guidance_weight: 0.0
 ```
 
-All three methods use automatically verified 3D repeat matches and start from
-the original baseline. The matcher uses up to 700 training frames for discovery
-and keeps up to 90 verified pairs. Each method and its control freeze all splats
-outside the edited regions. Use `methods: [color]` to run color-only refinement
-on its own.
+`color` transfers base color, `donor` adds aligned donor splats, and `union`
+fits a shared template for each selected pair. [Splat and Replace, §4.3](https://repo-sam.inria.fr/nerphys/splat-and-replace/splat_and_replace.pdf#page=5)
 
-`train.seed` controls baseline training. `texture.seed` controls the entire
-post-baseline pipeline, from repeat discovery and selection through refinement
-and its matched controls. Both default to 42.
-
-- `color` edits the base color of existing receiver splats. It screens matches
-  on reserved training views using only the base-color edit and chooses a blend
-  for each passing patch. Its control refines the same original receiver
-  splats starting from their original colors.
-- `donor` adds aligned donor splats and refines those seeds and the
-  original receiver splats with Splatfacto. It screens each patch using the
-  rendered donor overlay. Its control refines the same original receiver splats
-  on the same schedule without adding seeds.
-- `union` uses the shared representation from *Splat and Replace*. It takes
-  eligible disjoint pairs from the common verified pool. Each pair pools its
-  two instances' splats into a separate template with shared geometry and
-  spherical harmonics, relative rigid pose, and per-instance appearance offsets.
-  A single crop schedule fits all selected pairs. The control fits the
-  original patches independently with the same rendering loss and crop order.
-  The comparison uses the project refinement budget and fixed splat topology.
-  [Paper, §4.3](https://repo-sam.inria.fr/nerphys/splat-and-replace/splat_and_replace.pdf#page=5)
-
-`color` and `donor` try 6.25%, 12.5%, 25%, 50%, and 100% independently for
-each patch. For `color`, this is the fraction of donor base color blended into
-the receiver. For `donor`, it is the fraction of each seed's original alpha.
-Each method chooses the percentage that reduces pooled error the most among
-those that improve a majority of reserved training views. A patch must reduce
-pooled error by more than 0.5%. After resolving overlaps, each method rechecks
-the selected edits together.
-
-Set a positive `texture.guidance_weight` to penalize movement away from the
-transfer targets during Splatfacto refinement. The penalty applies to the
-transferred base color for `color` and to the added splats' color and geometry
-for `donor`. The default weight of zero uses the transfer as initialization
-and refines the editable splats using the standard Splatfacto loss.
+A positive `guidance_weight` keeps `color` and `donor` refinement closer to
+their transfer targets.
 
 ## Outputs
 
-- `run` exports `baseline/splat.ply` and renders `baseline/flythrough.mp4`.
-- The refinement stage puts the comparison report and score files in the run's
-  `texture/` directory. Each completed method writes its artifacts in a
-  subdirectory such as `texture/donor/`. Its matched control goes in
-  `texture/donor_control/`.
-- Texture refinement stops if any selected method or control directory, report,
-  or score file already exists. `report.json` records the controls, method
-  status, skip reasons, and score files. A flythrough failure is recorded in
-  the workflow or texture report and texture scoring can still complete.
-- Scoring writes `validation.json` and, with a separate declared test split,
-  `test.json`. Each file reports full-frame PSNR and PSNR over the edited
-  regions. Each method and its matched control share the method's selected
-  patches. Union scores also include the donor and receiver patches separately.
+GameSplat derives a run ID from the scene and config and requires a new run
+directory. Local runs use `runs/<run-id>/`. Modal runs use
+`/runs/<scene>/<run-id>/` on the `gamesplat-data` volume.
+
+```bash
+modal volume get gamesplat-data /runs/scene/RUN_ID
+```
+
+```text
+<run-id>/
+├── run.json
+├── baseline/
+│   ├── splat.ply
+│   └── flythrough.mp4
+└── texture/
+    ├── report.json
+    ├── validation.json
+    ├── test.json
+    ├── <method>/
+    │   ├── splat.ply
+    │   └── flythrough.mp4
+    └── <method>_control/
+        ├── splat.ply
+        └── flythrough.mp4
+```
+
+`run.json` points to the baseline's Nerfstudio config. `texture/report.json`
+records method and control checkpoint paths and skips. The workflow and texture
+reports record rendering errors. Scores cover full frames and selected regions.
+`test.json` requires a separate test split.

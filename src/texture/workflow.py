@@ -66,8 +66,8 @@ def run_texture(run_dir, cfg):
             from .score import score_texture
 
             report["scores"] = score_texture(run_dir, output, complete, report["controls"], regions)
-        for method, fit in complete.items():
-            fit.update(render_flythrough(Path(fit["config_path"]), output / method))
+        for name, fit in {**complete, **report["controls"]}.items():
+            fit.update(render_flythrough(Path(fit["config_path"]), output / name))
         if report["source_manifest_sha256"] != file_sha256(manifest_path):
             raise RuntimeError("Source run changed during texture refinement")
         report.update(status="complete" if complete else "skipped", elapsed_seconds=time.monotonic()-start)
@@ -139,20 +139,12 @@ def _fit_methods(run_dir, manifest, output, cfg, *, dataset, source):
                 method_regions[f"union_{side}"] = _scoring_regions(
                     tracks, [patch for patch in selection if patch["side"] == side],
                 )
-            ply = method_output / "splat.ply"
-            values = {key: value.cpu().numpy() for key, value in fitted.items()}
-            write_gaussian_ply(ply, values)
-            config, checkpoint = _write_inference_checkpoint(data, values, method_output)
-            method_report.update(ply_path=str(ply), config_path=str(config),
-                                 checkpoint_path=str(checkpoint), ply_sha256=file_sha256(ply),
+            method_report.update(_export_union_model(data, fitted, method_output),
                                  gaussian_count_delta=len(fitted["means"]) - count)
             control_values, control_details = control
-            control_ply = output / control_name / "splat.ply"
-            control_ply.parent.mkdir()
-            write_gaussian_ply(control_ply, {key: value.cpu().numpy() for key, value in control_values.items()})
-            controls[control_name] = {
-                **control_details, "ply_path": str(control_ply), "ply_sha256": file_sha256(control_ply),
-            }
+            control_output = output / control_name
+            control_output.mkdir()
+            controls[control_name] = {**control_details, **_export_union_model(data, control_values, control_output)}
             del control_values
         del fitted, selection, control
     del data
@@ -202,6 +194,15 @@ def _scoring_regions(tracks, selection):
     ]
     scene_span = np.linalg.norm(np.ptp(tracks["poses"][:, :, 3], axis=0))
     return worlds, cameras, scene_span
+
+
+def _export_union_model(data, parameters, output):
+    values = {key: value.cpu().numpy() for key, value in parameters.items()}
+    ply = output / "splat.ply"
+    write_gaussian_ply(ply, values)
+    config, checkpoint = _write_inference_checkpoint(data, values, output)
+    return {"ply_path": str(ply), "ply_sha256": file_sha256(ply),
+            "config_path": str(config), "checkpoint_path": str(checkpoint)}
 
 
 def _write_inference_checkpoint(data, values, output):
