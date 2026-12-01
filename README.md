@@ -51,9 +51,13 @@ Omit `texture` for baseline-only runs. List the methods to run from the same
 baseline. The baseline defaults to 30,000 steps.
 
 ```yaml
+train:
+  seed: 42
+
 texture:
   methods: [color, donor, union]
   repeat_maximum_frames: 700
+  seed: 42
   refinement_iterations: 2000
   freeze: true
   guidance_weight: 0.0
@@ -64,6 +68,11 @@ the original baseline. By default, each method and its control freeze all
 splats outside the edited regions. Use `methods: [color]` to run color-only
 refinement on its own.
 
+`train.seed` controls baseline training. `texture.seed` controls the entire
+post-baseline pipeline, from repeat discovery and selection through refinement
+and its matched controls. Both default to 42. Change `texture.seed` to repeat
+those stages on the same trained baseline.
+
 - `color` edits the base color of existing receiver splats. It screens matches
   on reserved training views using only the base-color edit and chooses a blend
   for each passing patch. Its control refines the same original receiver
@@ -72,9 +81,14 @@ refinement on its own.
   original receiver splats with Splatfacto. It screens each patch using the
   rendered donor overlay. Its control refines the same original receiver splats
   on the same schedule without adding seeds.
-- `union` pools splats from the donor and receiver into a shared template
-  and fits both copies jointly. Its control refines the two original patches
-  independently using the same crops, loss, and schedule.
+- `union` uses the shared representation from *Splat and Replace*. It takes
+  eligible disjoint pairs from the common verified pool. Each pair pools its
+  two instances' splats into a separate template with shared geometry and
+  spherical harmonics, relative rigid pose, and per-instance appearance offsets.
+  A single crop schedule fits all selected pairs. The control fits the
+  original patches independently with the same rendering loss and crop order.
+  The comparison uses the project refinement budget and fixed splat topology.
+  [Paper, §4.3](https://repo-sam.inria.fr/nerphys/splat-and-replace/splat_and_replace.pdf#page=5)
 
 `color` and `donor` try 6.25%, 12.5%, 25%, 50%, and 100% independently for
 each patch. For `color`, this is the fraction of donor base color blended into

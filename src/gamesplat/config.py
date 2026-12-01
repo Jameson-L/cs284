@@ -6,6 +6,7 @@ from pathlib import Path
 
 import yaml
 
+DEFAULT_SEED = 42
 TRANSFER_STRENGTHS = (0.0625, 0.125, 0.25, 0.5, 1.0)
 
 
@@ -14,12 +15,12 @@ class TrainConfig:
     """Fixed-pose Splatfacto initialization for an already calibrated dataset."""
 
     iterations: int = 30000
-    seed: int = 42
+    seed: int = DEFAULT_SEED
 
     def validate(self):
         if not isinstance(self.iterations, int) or self.iterations < 1:
             raise ValueError("train.iterations must be a positive integer")
-        if not isinstance(self.seed, int) or self.seed < 0:
+        if type(self.seed) is not int or self.seed < 0:
             raise ValueError("train.seed must be a non-negative integer")
         return self
 
@@ -30,7 +31,7 @@ class TextureConfig:
 
     methods: list[str] = field(default_factory=list)
     repeat_maximum_frames: int = 700
-    seed: int = 46
+    seed: int = DEFAULT_SEED
     refinement_iterations: int = 2000
     freeze: bool = True
     guidance_weight: float = 0.0
@@ -40,10 +41,12 @@ class TextureConfig:
             raise ValueError("texture.methods must be a list containing color, donor, or union")
         if len(set(self.methods)) != len(self.methods):
             raise ValueError("texture.methods must not contain duplicates")
-        integers = ("repeat_maximum_frames", "seed", "refinement_iterations")
+        integers = ("repeat_maximum_frames", "refinement_iterations")
         if any(type(getattr(self, key)) is not int for key in integers):
-            raise TypeError("Texture counts, steps and seed must be integers")
-        if self.repeat_maximum_frames < 3 or self.seed < 0:
+            raise TypeError("Texture counts and steps must be integers")
+        if type(self.seed) is not int or self.seed < 0:
+            raise ValueError("texture.seed must be a non-negative integer")
+        if self.repeat_maximum_frames < 3:
             raise ValueError("Invalid 3D repeat discovery settings")
         if self.refinement_iterations < 1:
             raise ValueError("Texture fitting iterations must be positive")

@@ -96,6 +96,7 @@ def training_command(dataset: Path, run_dir: Path, cfg: Config) -> list[str]:
         "--output-dir", str(Path(run_dir).resolve() / "outputs"),
         "--experiment-name", "gamesplat", "--timestamp", "run",
         "--max-num-iterations", str(t.iterations), "--machine.seed", str(t.seed),
+        "--pipeline.datamanager.train-cameras-sampling-seed", str(t.seed),
         "--vis", "tensorboard", "--viewer.quit-on-train-completion", "True",
         "--pipeline.model.camera-optimizer.mode", "off",
     ]

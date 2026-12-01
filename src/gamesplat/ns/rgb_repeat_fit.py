@@ -82,6 +82,28 @@ def score_repeat_crops(data, values, batches):
     return crops
 
 
+def _fit_union_pairs(data, original, pairs, cfg):
+    """Fit disjoint repeat pairs with one model and one matched crop schedule."""
+    from gamesplat.ns.repeat_template import fit_union
+
+    print(f"Fitting union for {len(pairs)} disjoint 3D repeats", flush=True)
+    fitted, details, control, control_details = fit_union(data, original, pairs, cfg)
+    for values, report in ((fitted, details), (control, control_details)):
+        reserved = report["reserved_receivers"] = []
+        for pair in pairs:
+            crops = score_repeat_crops(data, values, pair["receiver"]["reserved"])
+            stock = pair["stock"]
+            pooled = np.average([row["mse"] for row in crops], weights=[row["pixels"] for row in crops])
+            stock_pooled = np.average([row["mse"] for row in stock], weights=[row["pixels"] for row in stock])
+            reserved.append({
+                "candidate_index": pair["candidate"]["candidate_index"],
+                "error_reduction": float(1 - pooled / max(stock_pooled, 1e-12)),
+                "views_improved": sum(a["mse"] < b["mse"] for a, b in zip(crops, stock, strict=True)),
+                "views": len(crops),
+            })
+    return fitted, details, (control, control_details)
+
+
 def fit_rgb_repeats(data, tracks, candidates, method, cfg):
     """Score transfers on reserved training positions and combine disjoint edits."""
     from scipy.spatial import cKDTree
@@ -173,7 +195,7 @@ def fit_rgb_repeats(data, tracks, candidates, method, cfg):
 
     coverage = []
     viable = []
-    for candidate in candidates[:45] if method == "union" else candidates:
+    for candidate in candidates:
         name_id = candidate["candidate_index"]
         donor = tracks["means"][candidate["source_ids"]]
         receiver = tracks["means"][candidate["receiver_ids"]]
@@ -234,36 +256,45 @@ def fit_rgb_repeats(data, tracks, candidates, method, cfg):
     ranked = sorted(viable, key=lambda row: -row[0])
     trials = []
     if method == "union":
-        from gamesplat.ns.repeat_template import fit_union
-
+        pairs = []
+        occupied = []
+        owned = np.zeros(len(positions), dtype=bool)
         for _, candidate, ids, train, reserved, receiver, comparison, source in ranked:
+            index = candidate["candidate_index"]
+            donor = tracks["means"][candidate["source_ids"]]
+            bounds = [(world.mean(0), np.linalg.norm(world - world.mean(0), axis=1).max())
+                      for world in (donor, receiver)]
+            if any(np.linalg.norm(center - previous) < 1.4 * (radius + size)
+                   for center, radius in bounds for previous, size in occupied):
+                trials.append({"candidate_index": index, "reason": "Overlaps a higher-ranked pair's region"})
+                continue
             within = spatial_primitives(receiver)
             receiver_ids = owned_primitives(within, train) if len(within) >= 24 else ()
-            if len(receiver_ids) < 24 or np.intersect1d(ids, receiver_ids).size:
+            if (len(receiver_ids) < 24 or np.intersect1d(ids, receiver_ids).size
+                    or owned[ids].any() or owned[receiver_ids].any()):
                 trials.append({
-                    "candidate_index": candidate["candidate_index"],
-                    "reason": "Receiver splats must be sufficiently supported and disjoint from the donor",
+                    "candidate_index": index,
+                    "reason": "Each side needs sufficiently supported and exclusively owned splats",
                     "receiver_splats": len(receiver_ids),
                 })
                 continue
-            print(f"Fitting union for verified 3D repeat {candidate['candidate_index']}", flush=True)
-            fitted, details, control, control_details = fit_union(
-                data, original, ids, receiver_ids, candidate, [*source, *train], cfg,
-                donor_crops=len(source),
-            )
-            reduction, wins = measure(fitted, reserved, comparison)
-            details.update(
-                reserved_error_reduction=reduction, reserved_views_improved=wins, reserved_views=len(reserved),
-            )
-            selection = [
-                {"world": receiver, "train": train, "reserved": reserved},
-                {"world": tracks["means"][candidate["source_ids"]], "train": source, "reserved": []},
-            ]
-            return fitted, selection, {
-                "coverage": coverage, "trials": trials, "candidates": [candidate],
-                "donor_splats": len(ids), "receiver_splats": len(receiver_ids), "fit": details,
-            }, (control, control_details)
-        return None, [], {"coverage": coverage, "trials": trials, "candidates": []}, None
+            occupied.extend(bounds)
+            owned[ids] = owned[receiver_ids] = True
+            pairs.append({
+                "candidate": candidate, "donor_ids": ids, "receiver_ids": receiver_ids, "stock": comparison,
+                "receiver": {"world": receiver, "train": train, "reserved": reserved, "side": "receiver"},
+                "donor": {"world": donor, "train": source, "reserved": [], "side": "donor"},
+            })
+        selection = [pair[side] for pair in pairs for side in ("receiver", "donor")]
+        report = {
+            "coverage": coverage, "trials": trials, "candidates": [pair["candidate"] for pair in pairs],
+            "donor_splats": sum(len(pair["donor_ids"]) for pair in pairs),
+            "receiver_splats": sum(len(pair["receiver_ids"]) for pair in pairs),
+        }
+        if not pairs:
+            return None, selection, report, None
+        fitted, details, control = _fit_union_pairs(data, original, pairs, cfg)
+        return fitted, selection, {**report, "fit": details}, control
 
     accepted = []
     for _, candidate, ids, train, reserved, receiver, comparison, _ in ranked:

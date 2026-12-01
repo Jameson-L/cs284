@@ -30,7 +30,7 @@ def refine_rgb_texture(run_dir, manifest, output, cfg):
     data = TextureScene(run_dir=run_dir)
     if data.checkpoint_path.resolve() != source:
         raise ValueError("The reconstruction checkpoint differs from the latest checkpoint")
-    tracks, candidates = discover_rgb_repeats(data, cfg.repeat_maximum_frames)
+    tracks, candidates = discover_rgb_repeats(data, cfg.repeat_maximum_frames, seed=cfg.seed)
     if candidates:
         names = [path.name for path in data.manager.train_dataset.image_filenames]
         if names != tracks["training_names"].tolist():
@@ -75,8 +75,10 @@ def refine_rgb_texture(run_dir, manifest, output, cfg):
             pending[method] = _transfer_parameters(fitted, selection, method, count, cfg.freeze)
             method_report["added_splats"] = len(fitted["means"]) - count
         else:
-            regions["union_receiver"] = _scoring_regions(tracks, selection[:1])
-            regions["union_donor"] = _scoring_regions(tracks, selection[1:])
+            for side in ("receiver", "donor"):
+                regions[f"union_{side}"] = _scoring_regions(
+                    tracks, [patch for patch in selection if patch["side"] == side],
+                )
             ply = method_output / "splat.ply"
             values = {key: value.cpu().numpy() for key, value in fitted.items()}
             write_gaussian_ply(ply, values)
@@ -101,14 +103,14 @@ def refine_rgb_texture(run_dir, manifest, output, cfg):
         control_name = methods[method]["control"]
         receiver_rows = transfer["receiver_rows"] if cfg.freeze else None
         controls[control_name] = continue_splatfacto(
-            dataset, manifest, source, output / control_name, steps, editable_rows=receiver_rows,
+            dataset, source, output / control_name, steps, seed=cfg.seed, editable_rows=receiver_rows,
         )
         editable_rows = receiver_rows
         if receiver_rows is not None and method == "donor":
             editable_rows = torch.cat((receiver_rows, transfer["guide"]["rows"]))
         guidance = {**transfer["guide"], "weight": cfg.guidance_weight} if cfg.guidance_weight else None
         methods[method].update(continue_splatfacto(
-            dataset, manifest, source, output / method, steps, editable_rows=editable_rows,
+            dataset, source, output / method, steps, seed=cfg.seed, editable_rows=editable_rows,
             donor_guidance=guidance, **transfer["initialization"],
         ))
     if file_sha256(source) != source_hash:

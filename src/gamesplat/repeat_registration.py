@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 
 from .calibrated_tracks import project
+from .config import DEFAULT_SEED
 
 
 def fit_similarity(source, target):
@@ -100,7 +101,7 @@ def geometric_consensus(means, a, b, ids_a, ids_b, radius, rng):
     return model, a_ids, b_ids, float(np.median(errors[selected]))
 
 
-def repeat_hypotheses(data, *, maximum_seeds=2500):
+def repeat_hypotheses(data, *, maximum_seeds=2500, seed=DEFAULT_SEED):
     means, descriptors = data["means"], data["descriptors"]
     if len(means) < 80:
         return
@@ -108,7 +109,7 @@ def repeat_hypotheses(data, *, maximum_seeds=2500):
     peak = np.array(
         [np.max(data["sampling"][start:stop]) for start, stop in pairwise(offsets)]
     )
-    rng = np.random.default_rng(46)
+    rng = np.random.default_rng(seed)
     local, sq_distance = nearest(means, means, 36)
     extent = np.sqrt(sq_distance[:, -1]).clip(min=1e-5)
     neighbors, squared = nearest(descriptors, descriptors, 48, checks=90)

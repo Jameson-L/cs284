@@ -19,6 +19,55 @@ def rotation_quaternion(vector):
     return torch.cat([torch.cos(angle/2), vector*(.5*torch.sinc(angle/(2*math.pi)))], -1)
 
 
+def quaternion_matrix(quaternion):
+    """Convert a unit WXYZ quaternion to its active rotation matrix."""
+    w, x, y, z = quaternion.unbind(-1)
+    return torch.stack((
+        1 - 2 * (y*y + z*z), 2 * (x*y - w*z), 2 * (x*z + w*y),
+        2 * (x*y + w*z), 1 - 2 * (x*x + z*z), 2 * (y*z - w*x),
+        2 * (x*z - w*y), 2 * (y*z + w*x), 1 - 2 * (x*x + y*y),
+    ), dim=-1).unflatten(-1, (3, 3))
+
+
+def _sh_basis(directions, count):
+    """Evaluate gsplat's real SH basis, with gradients through the direction."""
+    x, y, z = directions.unbind(-1)
+    bases = [torch.full_like(x, .28209479177387814)]
+    if count >= 4:
+        bases.extend((-.4886025119029199 * y, .4886025119029199 * z, -.4886025119029199 * x))
+    if count >= 9:
+        xx, yy, zz = x*x, y*y, z*z
+        bases.extend((1.0925484305920792*x*y, -1.0925484305920792*y*z,
+                      .31539156525252005*(2*zz-xx-yy), -1.0925484305920792*x*z,
+                      .5462742152960396*(xx-yy)))
+    if count == 16:
+        bases.extend((-.5900435899266435*y*(3*xx-yy), 2.890611442640554*x*y*z,
+                      -.4570457994644658*y*(4*zz-xx-yy), .3731763325901154*z*(2*zz-3*xx-3*yy),
+                      -.4570457994644658*x*(4*zz-xx-yy), 1.445305721320277*z*(xx-yy),
+                      -.5900435899266435*x*(xx-3*yy)))
+    return torch.stack(bases, dim=-1)
+
+
+class HarmonicRotation:
+    """Reuse a fixed SH design matrix while the instance pose is optimized."""
+
+    def __init__(self, coefficients):
+        self.count = coefficients.shape[-2]
+        if self.count not in (1, 4, 9, 16):
+            raise ValueError("Instance fitting supports spherical harmonics of degrees 0 through 3")
+        angles = np.arange(4 * self.count)
+        z = (2 * angles + 1) / len(angles) - 1
+        radius = np.sqrt(1 - z*z)
+        self.directions = coefficients.new_tensor(np.stack((
+            radius * np.cos(angles * 2.399963), radius * np.sin(angles * 2.399963), z,
+        ), axis=1))
+        self.inverse = torch.linalg.pinv(_sh_basis(self.directions, self.count))
+
+    def __call__(self, coefficients, rotation):
+        target = _sh_basis(self.directions @ rotation, self.count)
+        return (self.inverse @ target) @ coefficients
+
+
 def rotate_harmonics(values, rotation):
     from gsplat.cuda._wrapper import spherical_harmonics
 

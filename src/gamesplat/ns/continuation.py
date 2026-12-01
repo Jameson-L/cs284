@@ -50,7 +50,7 @@ def seed_checkpoint(state, additions):
 
 
 def continue_splatfacto(
-    dataset, manifest, source, output, steps, additions=None, *, editable_rows=None,
+    dataset, source, output, steps, additions=None, *, seed, editable_rows=None,
     initial_base_color=None, donor_guidance=None,
 ):
     """Return the final checkpoint, config and full, unfiltered Gaussian PLY."""
@@ -84,8 +84,7 @@ def continue_splatfacto(
         del state
     effective_source_hash = source_hash if input_path == source else file_sha256(input_path)
 
-    train_settings = manifest.get("configuration", {}).get("train", {})
-    train = TrainConfig(iterations=steps, seed=train_settings.get("seed", TrainConfig.seed))
+    train = TrainConfig(iterations=steps, seed=seed)
     cfg = Config(train=train.validate())
     args = training_command(dataset, output, cfg)[1:]
     command = [

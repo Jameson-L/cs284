@@ -16,12 +16,13 @@ from gamesplat.calibrated_tracks import (
     track_features,
     view_graph,
 )
+from gamesplat.config import DEFAULT_SEED
 from gamesplat.repeat_registration import repeat_hypotheses, verify_in_reserved_frames
 
 
-def discover_rgb_repeats(data, maximum_frames):
+def discover_rgb_repeats(data, maximum_frames, *, seed=DEFAULT_SEED):
     # OpenCV stores the RANSAC seed on the calling thread.
-    cv2.setRNGSeed(46)
+    cv2.setRNGSeed(seed % (2**31))
     dataset = data.dataset_path
     parser = copy.deepcopy(data.config.pipeline.datamanager.dataparser)
     parser.data = dataset
@@ -146,8 +147,8 @@ def discover_rgb_repeats(data, maximum_frames):
             mask = (mask > 127).astype(np.uint8) * 255
         return extract(gray, cv2.SIFT_create(nfeatures=2400, contrastThreshold=0.018), mask)
 
-    cv2.setRNGSeed(46)
-    proposals = list(repeat_hypotheses(arrays))
+    cv2.setRNGSeed(seed % (2**31))
+    proposals = list(repeat_hypotheses(arrays, seed=seed))
     print(
         f"{len(proposals)} distinct 3D repeat candidates from {landmark_count} landmarks", flush=True
     )
