@@ -18,7 +18,7 @@ class TrainConfig:
     seed: int = DEFAULT_SEED
 
     def validate(self):
-        if not isinstance(self.iterations, int) or self.iterations < 1:
+        if type(self.iterations) is not int or self.iterations < 1:
             raise ValueError("train.iterations must be a positive integer")
         if type(self.seed) is not int or self.seed < 0:
             raise ValueError("train.seed must be a non-negative integer")
@@ -41,17 +41,14 @@ class TextureConfig:
             raise ValueError("texture.methods must be a list containing color, donor, or union")
         if len(set(self.methods)) != len(self.methods):
             raise ValueError("texture.methods must not contain duplicates")
-        integers = ("repeat_maximum_frames", "refinement_iterations")
-        if any(type(getattr(self, key)) is not int for key in integers):
-            raise TypeError("Texture counts and steps must be integers")
         if type(self.seed) is not int or self.seed < 0:
             raise ValueError("texture.seed must be a non-negative integer")
-        if self.repeat_maximum_frames < 3:
-            raise ValueError("Invalid 3D repeat discovery settings")
-        if self.refinement_iterations < 1:
-            raise ValueError("Texture fitting iterations must be positive")
+        if type(self.repeat_maximum_frames) is not int or self.repeat_maximum_frames < 3:
+            raise ValueError("texture.repeat_maximum_frames must be an integer of at least 3")
+        if type(self.refinement_iterations) is not int or self.refinement_iterations < 1:
+            raise ValueError("texture.refinement_iterations must be a positive integer")
         if type(self.freeze) is not bool:
-            raise TypeError("texture.freeze must be a boolean")
+            raise ValueError("texture.freeze must be a boolean")
         if (type(self.guidance_weight) not in (int, float) or not isfinite(self.guidance_weight)
                 or self.guidance_weight < 0):
             raise ValueError("texture.guidance_weight must be a finite non-negative number")
@@ -76,8 +73,11 @@ class Config:
 
 
 def load_config(path: Path | None = None) -> Config:
-    raw = yaml.safe_load(path.read_text()) if path else {}
-    return config_from_dict(raw or {})
+    try:
+        raw = yaml.safe_load(path.read_text()) if path is not None else None
+    except yaml.YAMLError as error:
+        raise ValueError(f"Invalid YAML in {path}: {error}") from error
+    return config_from_dict({} if raw is None else raw)
 
 
 def config_from_dict(raw: dict) -> Config:

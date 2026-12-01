@@ -1,5 +1,7 @@
 """Transfer owned Gaussian primitives between verified 3D repeat instances."""
 
+from dataclasses import dataclass
+
 import cv2
 import numpy as np
 import torch
@@ -59,7 +61,7 @@ def _crop_rows(data, indices, world):
 
 
 def reserved_repeat_crops(data, candidate, world, camera_stations):
-    """Use the same reserved receiver crops as the original transfer screen."""
+    """Pick reserved receiver crops from distinct camera positions."""
     frames = sorted({row["frame"] for row in candidate["reserved_verification"]["views"]})
     return _distinct_stations(_crop_rows(data, frames, world), camera_stations, count=9)
 
@@ -92,56 +94,75 @@ def _fit_union_pairs(data, original, pairs, cfg):
         reserved = report["reserved_receivers"] = []
         for pair in pairs:
             crops = score_repeat_crops(data, values, pair["receiver"]["reserved"])
-            stock = pair["stock"]
+            original_crops = pair["stock"]
             pooled = np.average([row["mse"] for row in crops], weights=[row["pixels"] for row in crops])
-            stock_pooled = np.average([row["mse"] for row in stock], weights=[row["pixels"] for row in stock])
+            original_pooled = np.average(
+                [row["mse"] for row in original_crops], weights=[row["pixels"] for row in original_crops],
+            )
             reserved.append({
                 "candidate_index": pair["candidate"]["candidate_index"],
-                "error_reduction": float(1 - pooled / max(stock_pooled, 1e-12)),
-                "views_improved": sum(a["mse"] < b["mse"] for a, b in zip(crops, stock, strict=True)),
+                "error_reduction": float(1 - pooled / max(original_pooled, 1e-12)),
+                "views_improved": sum(a["mse"] < b["mse"] for a, b in zip(crops, original_crops, strict=True)),
                 "views": len(crops),
             })
     return fitted, details, (control, control_details)
 
 
-def fit_rgb_repeats(data, tracks, candidates, method, cfg):
-    """Score transfers on reserved training positions and combine disjoint edits."""
-    from scipy.spatial import cKDTree
+@dataclass
+class _RankedRepeat:
+    priority: float
+    candidate: dict
+    donor_ids: np.ndarray
+    donor_world: np.ndarray
+    receiver_world: np.ndarray
+    donor_crops: list[dict]
+    receiver_crops: list[dict]
+    reserved_crops: list[dict]
+    original_scores: list[dict]
 
-    color_only = method == "color"
-    old = data.model.gauss_params
-    original = {key: value.detach() for key, value in old.items()}
-    positions = original["means"].cpu().numpy()
-    radii = original["scales"].exp().amax(1).cpu().numpy()
-    original_alpha = original["opacities"].sigmoid().flatten().cpu().numpy()
 
-    def make_state(values):
-        return torch.nn.ParameterDict(
-            {key: torch.nn.Parameter(value, requires_grad=False) for key, value in values.items()}
+class _SplatOwnership:
+    """Find nearby splats that contribute mainly inside a patch."""
+
+    def __init__(self, data, stations):
+        self.data = data
+        self.stations = stations
+        self.original = {key: value.detach() for key, value in data.model.gauss_params.items()}
+        self.positions = self.original["means"].cpu().numpy()
+        self.radii = self.original["scales"].exp().amax(1).cpu().numpy()
+        self.alpha = self.original["opacities"].sigmoid().flatten().cpu().numpy()
+
+    def find(self, world, crops, *, minimum=1):
+        from scipy.spatial import cKDTree
+
+        center = world.mean(0)
+        radius = float(np.linalg.norm(world - center, axis=1).max())
+        within = np.flatnonzero(
+            (np.linalg.norm(self.positions - center, axis=1) < 1.25 * radius)
+            & (self.radii < 0.28 * radius)
+            & (self.alpha > 0.015)
         )
+        distances = cKDTree(world).query(self.positions[within])[0]
+        candidate_ids = within[distances < 0.32 * radius]
+        if len(candidate_ids) < minimum:
+            return candidate_ids[:0]
 
-    def row_views(ids, *, minimum=4):
-        counts = np.zeros(len(tracks["training_names"]), int)
-        for index in ids:
-            start, end = tracks["offsets"][index : index + 2]
-            counts[tracks["views"][start:end]] += 1
-        return np.flatnonzero(counts >= minimum).tolist()
-
-    def owned_primitives(candidate_ids, batches):
-        basis = make_state(
-            {**original, "features_rest": torch.zeros_like(original["features_rest"])}
-        )
-        dc = torch.nn.Parameter(torch.zeros_like(original["features_dc"]))
+        values = {**self.original, "features_rest": torch.zeros_like(self.original["features_rest"])}
+        basis = torch.nn.ParameterDict({
+            key: torch.nn.Parameter(value, requires_grad=False) for key, value in values.items()
+        })
+        dc = torch.nn.Parameter(torch.zeros_like(self.original["features_dc"]))
         basis["features_dc"] = dc
         local = np.zeros(len(candidate_ids), np.float32)
         total = np.zeros_like(local)
         seen = np.zeros(len(candidate_ids), int)
+        previous = self.data.model.gauss_params
         try:
-            data.model.gauss_params = basis
-            for row in _distinct_stations(batches, tracks["camera_stations"]):
+            self.data.model.gauss_params = basis
+            for row in _distinct_stations(crops, self.stations):
                 x0, y0, x1, y1 = row["bounds"]
-                rgb = data.model.get_outputs(data.camera(row["index"]))["rgb"]
-                valid = data.batch(row["index"])[1]
+                rgb = self.data.model.get_outputs(self.data.camera(row["index"]))["rgb"]
+                valid = self.data.batch(row["index"])[1]
                 in_region = (
                     torch.autograd.grad(
                         (rgb[y0:y1, x0:x1] * row["roi"]).sum(), dc, retain_graph=True
@@ -162,7 +183,7 @@ def fit_rgb_repeats(data, tracks, candidates, method, cfg):
                 total += all_region.clip(0)
                 seen += in_region > 1e-4
         finally:
-            data.model.gauss_params = old
+            self.data.model.gauss_params = previous
         ratio = local / np.maximum(total, 1e-8)
         keep = (ratio >= 0.72) & (seen >= 2)
         indices = np.flatnonzero(keep)
@@ -170,139 +191,158 @@ def fit_rgb_repeats(data, tracks, candidates, method, cfg):
             indices = indices[np.argsort(-local[indices], kind="stable")[:2500]]
         return candidate_ids[indices]
 
-    def spatial_primitives(world):
-        radius = float(np.linalg.norm(world - world.mean(0), axis=1).max())
-        within = np.flatnonzero(
-            (np.linalg.norm(positions - world.mean(0), axis=1) < 1.25 * radius)
-            & (radii < 0.28 * radius)
-            & (original_alpha > 0.015)
-        )
-        distances = cKDTree(world).query(positions[within])[0]
-        return within[distances < 0.32 * radius]
 
-    def make_additions(ids, candidate):
-        values = {key: value[ids].clone() for key, value in original.items()}
-        return transform_gaussians(
-            values, np.asarray(candidate["rotation"]), np.asarray(candidate["translation"]), candidate["scale"],
-        )
+def _pooled_mse(crops):
+    error = np.average([row["mse"] for row in crops], weights=[row["pixels"] for row in crops])
+    return max(float(error), 1e-12)
 
-    def errors(values, batches):
-        return score_repeat_crops(data, values, batches)
 
-    def pooled(crops):
-        error = np.average([row["mse"] for row in crops], weights=[row["pixels"] for row in crops])
-        return max(float(error), 1e-12)
+def _rank_repeats(ownership, tracks, candidates):
+    data = ownership.data
+    stations = ownership.stations
 
-    coverage = []
-    viable = []
+    def row_views(ids, *, minimum=4):
+        counts = np.zeros(len(tracks["training_names"]), int)
+        for index in ids:
+            start, end = tracks["offsets"][index : index + 2]
+            counts[tracks["views"][start:end]] += 1
+        return np.flatnonzero(counts >= minimum).tolist()
+
+    coverage, viable = [], []
     for candidate in candidates:
-        name_id = candidate["candidate_index"]
+        index = candidate["candidate_index"]
         donor = tracks["means"][candidate["source_ids"]]
         receiver = tracks["means"][candidate["receiver_ids"]]
-        test = reserved_repeat_crops(data, candidate, receiver, tracks["camera_stations"])
-        train = _crop_rows(data, row_views(candidate["receiver_ids"]), receiver)
-        source = _crop_rows(data, row_views(candidate["source_ids"]), donor)
+        reserved_crops = reserved_repeat_crops(data, candidate, receiver, stations)
+        receiver_crops = _crop_rows(data, row_views(candidate["receiver_ids"]), receiver)
+        donor_crops = _crop_rows(data, row_views(candidate["source_ids"]), donor)
         if (
-            len(train) < 3
-            or len({int(tracks["camera_stations"][r["index"]]) for r in train}) < 2
-            or len(test) < 2
-            or len(source) < 3
+            len(receiver_crops) < 3
+            or len({int(stations[row["index"]]) for row in receiver_crops}) < 2
+            or len(reserved_crops) < 2
+            or len(donor_crops) < 3
         ):
             coverage.append(
                 {
-                    "id": name_id,
+                    "id": index,
                     "reason": "Insufficient usable donor, receiver, or reserved camera crops",
                 }
             )
             continue
-        within = spatial_primitives(donor)
-        ids = owned_primitives(within, source) if len(within) >= 24 else ()
-        if len(ids) < 24:
+        donor_ids = ownership.find(donor, donor_crops, minimum=24)
+        if len(donor_ids) < 24:
             coverage.append(
                 {
-                    "id": name_id,
+                    "id": index,
                     "reason": "Too few consistently owned donor splats",
-                    "donors": len(ids),
+                    "donors": len(donor_ids),
                 }
             )
             continue
-        stock = errors(original, test)
+
+        original_scores = score_repeat_crops(data, ownership.original, reserved_crops)
+        original_mse = _pooled_mse(original_scores)
         priority = (
-            pooled(stock)
+            original_mse
             * np.log2(min(5, candidate["donor_sampling_ratio"]))
-            * min(2.0, np.sqrt(len(test) * len(train)) / 4)
+            * min(2.0, np.sqrt(len(reserved_crops) * len(receiver_crops)) / 4)
         )
-        viable.append((priority, candidate, ids, train, test, receiver, stock, source))
+        viable.append(_RankedRepeat(
+            priority=priority,
+            candidate=candidate,
+            donor_ids=donor_ids,
+            donor_world=donor,
+            receiver_world=receiver,
+            donor_crops=donor_crops,
+            receiver_crops=receiver_crops,
+            reserved_crops=reserved_crops,
+            original_scores=original_scores,
+        ))
         coverage.append(
             {
-                "id": name_id,
-                "stock_mse": pooled(stock),
-                "donors": len(ids),
-                "receiver_fit_crops": len(train),
-                "receiver_reserved_crops": len(test),
+                "id": index,
+                "stock_mse": original_mse,
+                "donors": len(donor_ids),
+                "receiver_fit_crops": len(receiver_crops),
+                "receiver_reserved_crops": len(reserved_crops),
             }
         )
         print(
-            f"Candidate {name_id}: {len(ids)} owned donor splats, {len(train)} fit crops, "
-            f"{len(test)} reserved positions, stock MSE {pooled(stock):.6g}",
+            f"Candidate {index}: {len(donor_ids)} owned donor splats, {len(receiver_crops)} fit crops, "
+            f"{len(reserved_crops)} reserved positions, stock MSE {original_mse:.6g}",
             flush=True,
         )
+    return sorted(viable, key=lambda repeat: -repeat.priority), coverage
 
-    def measure(fitted, reserved, comparison):
-        crops = errors(fitted, reserved)
-        wins = sum(a["mse"] < b["mse"] for a, b in zip(crops, comparison))
-        return 1 - pooled(crops) / pooled(comparison), wins
 
-    ranked = sorted(viable, key=lambda row: -row[0])
-    trials = []
-    if method == "union":
-        pairs = []
-        occupied = []
-        owned = np.zeros(len(positions), dtype=bool)
-        for _, candidate, ids, train, reserved, receiver, comparison, source in ranked:
-            index = candidate["candidate_index"]
-            donor = tracks["means"][candidate["source_ids"]]
-            bounds = [(world.mean(0), np.linalg.norm(world - world.mean(0), axis=1).max())
-                      for world in (donor, receiver)]
-            if any(np.linalg.norm(center - previous) < 1.4 * (radius + size)
-                   for center, radius in bounds for previous, size in occupied):
-                trials.append({"candidate_index": index, "reason": "Overlaps a higher-ranked pair's region"})
-                continue
-            within = spatial_primitives(receiver)
-            receiver_ids = owned_primitives(within, train) if len(within) >= 24 else ()
-            if (len(receiver_ids) < 24 or np.intersect1d(ids, receiver_ids).size
-                    or owned[ids].any() or owned[receiver_ids].any()):
-                trials.append({
-                    "candidate_index": index,
-                    "reason": "Each side needs sufficiently supported and exclusively owned splats",
-                    "receiver_splats": len(receiver_ids),
-                })
-                continue
-            occupied.extend(bounds)
-            owned[ids] = owned[receiver_ids] = True
-            pairs.append({
-                "candidate": candidate, "donor_ids": ids, "receiver_ids": receiver_ids, "stock": comparison,
-                "receiver": {"world": receiver, "train": train, "reserved": reserved, "side": "receiver"},
-                "donor": {"world": donor, "train": source, "reserved": [], "side": "donor"},
+def _fit_union_repeats(ownership, ranked, coverage, cfg):
+    trials, pairs, occupied = [], [], []
+    owned = np.zeros(len(ownership.positions), dtype=bool)
+    for repeat in ranked:
+        index = repeat.candidate["candidate_index"]
+        bounds = [
+            (world.mean(0), np.linalg.norm(world - world.mean(0), axis=1).max())
+            for world in (repeat.donor_world, repeat.receiver_world)
+        ]
+        if any(np.linalg.norm(center - previous) < 1.4 * (radius + size)
+               for center, radius in bounds for previous, size in occupied):
+            trials.append({"candidate_index": index, "reason": "Overlaps a higher-ranked pair's region"})
+            continue
+        donor_ids = repeat.donor_ids
+        receiver_ids = ownership.find(repeat.receiver_world, repeat.receiver_crops, minimum=24)
+        if (len(receiver_ids) < 24 or np.intersect1d(donor_ids, receiver_ids).size
+                or owned[donor_ids].any() or owned[receiver_ids].any()):
+            trials.append({
+                "candidate_index": index,
+                "reason": "Each side needs sufficiently supported and exclusively owned splats",
+                "receiver_splats": len(receiver_ids),
             })
-        selection = [pair[side] for pair in pairs for side in ("receiver", "donor")]
-        report = {
-            "coverage": coverage, "trials": trials, "candidates": [pair["candidate"] for pair in pairs],
-            "donor_splats": sum(len(pair["donor_ids"]) for pair in pairs),
-            "receiver_splats": sum(len(pair["receiver_ids"]) for pair in pairs),
-        }
-        if not pairs:
-            return None, selection, report, None
-        fitted, details, control = _fit_union_pairs(data, original, pairs, cfg)
-        return fitted, selection, {**report, "fit": details}, control
+            continue
+        occupied.extend(bounds)
+        owned[donor_ids] = owned[receiver_ids] = True
+        pairs.append({
+            "candidate": repeat.candidate,
+            "donor_ids": donor_ids,
+            "receiver_ids": receiver_ids,
+            "stock": repeat.original_scores,
+            "receiver": {"world": repeat.receiver_world, "train": repeat.receiver_crops,
+                         "reserved": repeat.reserved_crops, "side": "receiver"},
+            "donor": {"world": repeat.donor_world, "train": repeat.donor_crops, "reserved": [], "side": "donor"},
+        })
+    selection = [pair[side] for pair in pairs for side in ("receiver", "donor")]
+    report = {
+        "coverage": coverage, "trials": trials, "candidates": [pair["candidate"] for pair in pairs],
+        "donor_splats": sum(len(pair["donor_ids"]) for pair in pairs),
+        "receiver_splats": sum(len(pair["receiver_ids"]) for pair in pairs),
+    }
+    if not pairs:
+        return None, selection, report, None
+    fitted, details, control = _fit_union_pairs(ownership.data, ownership.original, pairs, cfg)
+    return fitted, selection, {**report, "fit": details}, control
 
-    accepted = []
-    for _, candidate, ids, train, reserved, receiver, comparison, _ in ranked:
-        additions = make_additions(ids, candidate)
+
+def _fit_transfer_repeats(ownership, ranked, coverage, method, cfg):
+    from scipy.spatial import cKDTree
+
+    data, original, positions = ownership.data, ownership.original, ownership.positions
+    color_only = method == "color"
+
+    def measure(fitted, reserved_crops, original_crops):
+        crops = score_repeat_crops(data, fitted, reserved_crops)
+        wins = sum(a["mse"] < b["mse"] for a, b in zip(crops, original_crops))
+        return 1 - _pooled_mse(crops) / _pooled_mse(original_crops), wins
+
+    trials, accepted = [], []
+    for repeat in ranked:
+        candidate = repeat.candidate
+        reserved_crops = repeat.reserved_crops
+        donor = {key: value[repeat.donor_ids].clone() for key, value in original.items()}
+        additions = transform_gaussians(
+            donor, np.asarray(candidate["rotation"]), np.asarray(candidate["translation"]), candidate["scale"],
+        )
         alternatives = []
         if color_only:
-            within = spatial_primitives(receiver)
-            receiver_ids = owned_primitives(within, train) if len(within) else within
+            receiver_ids = ownership.find(repeat.receiver_world, repeat.receiver_crops)
             if not len(receiver_ids):
                 trials.append({"candidate_index": candidate["candidate_index"],
                                "reason": "No owned receiver splats for the base-color edit"})
@@ -317,15 +357,15 @@ def fit_rgb_repeats(data, tracks, candidates, method, cfg):
             color_scene = {**original, "features_dc": copied}
             for strength in TRANSFER_STRENGTHS:
                 copied[receiver_rows] = receiver_base.lerp(donor_base, strength).to(base)
-                alternatives.append((*measure(color_scene, reserved, comparison), strength))
+                alternatives.append((*measure(color_scene, reserved_crops, repeat.original_scores), strength))
         else:
             alpha = additions["opacities"].sigmoid()
             fitted = {key: torch.cat((value, additions[key])) for key, value in original.items()}
             for strength in TRANSFER_STRENGTHS:
                 fitted["opacities"][len(positions):] = (alpha * strength).clamp(1e-6, 1 - 1e-6).logit()
-                alternatives.append((*measure(fitted, reserved, comparison), strength))
+                alternatives.append((*measure(fitted, reserved_crops, repeat.original_scores), strength))
 
-        eligible = [row for row in alternatives if row[1] > len(reserved) / 2]
+        eligible = [row for row in alternatives if row[1] > len(reserved_crops) / 2]
         reduction, wins, weight = max(eligible, key=lambda row: row[0]) if eligible else alternatives[0]
         strength_key = "blend" if color_only else "alpha_multiplier"
         trials.append(
@@ -333,7 +373,7 @@ def fit_rgb_repeats(data, tracks, candidates, method, cfg):
                 "candidate_index": candidate["candidate_index"],
                 "error_reduction": reduction,
                 "views_improved": wins,
-                "views": len(reserved),
+                "views": len(reserved_crops),
                 ("base_color_blend" if color_only else "transfer_weight"): weight,
                 "alternatives": [
                     {strength_key: strength, "error_reduction": gain, "views_improved": count}
@@ -341,7 +381,7 @@ def fit_rgb_repeats(data, tracks, candidates, method, cfg):
                 ],
             }
         )
-        if reduction <= 0.005 or wins <= len(reserved) / 2:
+        if reduction <= 0.005 or wins <= len(reserved_crops) / 2:
             continue
         if color_only:
             edit_fields = {"owned_receiver_ids": receiver_ids, "receiver_rows": receiver_rows,
@@ -353,11 +393,11 @@ def fit_rgb_repeats(data, tracks, candidates, method, cfg):
             {
                 "score": reduction,
                 "candidate": candidate,
-                "train": train,
-                "reserved": reserved,
-                "world": receiver,
-                "comparison": comparison,
-                "owned_donor_ids": ids,
+                "train": repeat.receiver_crops,
+                "reserved": reserved_crops,
+                "world": repeat.receiver_world,
+                "comparison": repeat.original_scores,
+                "owned_donor_ids": repeat.donor_ids,
                 **edit_fields,
             }
         )
@@ -391,9 +431,9 @@ def fit_rgb_repeats(data, tracks, candidates, method, cfg):
         fitted = combine(selected)
         retained = []
         for edit in selected:
-            combined = errors(fitted, edit["reserved"])
+            combined = score_repeat_crops(data, fitted, edit["reserved"])
             original_crops = edit["comparison"]
-            before, after = pooled(original_crops), pooled(combined)
+            before, after = _pooled_mse(original_crops), _pooled_mse(combined)
             wins = sum(a["mse"] < b["mse"] for a, b in zip(combined, original_crops))
             passes = bool(after < 0.995 * before and wins > len(original_crops) / 2)
             index = edit["candidate"]["candidate_index"]
@@ -420,9 +460,17 @@ def fit_rgb_repeats(data, tracks, candidates, method, cfg):
         return None, [], report, None
     if cfg.freeze and not color_only:
         for edit in selected:
-            within = spatial_primitives(edit["world"])
-            edit["owned_receiver_ids"] = owned_primitives(within, edit["train"]) if len(within) else within
+            edit["owned_receiver_ids"] = ownership.find(edit["world"], edit["train"])
         if not any(len(edit["owned_receiver_ids"]) for edit in selected):
             report["skip_reason"] = "No original receiver splats qualified for the matched frozen control"
             return None, [], report, None
     return fitted, selected, report, None
+
+
+def fit_rgb_repeats(data, tracks, candidates, method, cfg):
+    """Rank repeat coverage and fit the selected method."""
+    ownership = _SplatOwnership(data, tracks.get("camera_stations"))
+    ranked, coverage = _rank_repeats(ownership, tracks, candidates)
+    if method == "union":
+        return _fit_union_repeats(ownership, ranked, coverage, cfg)
+    return _fit_transfer_repeats(ownership, ranked, coverage, method, cfg)

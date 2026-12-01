@@ -36,23 +36,28 @@ def _landmark_roi(worlds, camera_sets, scene_span, intrinsics, pose, shape):
     return cv2.dilate(roi, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
 
 
-def score_texture(run_dir, output, arms, regions):
+def score_texture(run_dir, output, methods, controls, regions):
     """Score the fitted methods and their controls on held-out views."""
+    arms = {}
+    for method, fit in methods.items():
+        control = fit["control"]
+        arms[method] = fit, regions[method]
+        arms[control] = controls[control], regions[method]
     manifest = json.loads((run_dir / "run.json").read_text())
     dataset = resolve_manifest_path(run_dir, manifest["dataset"])
     calibration = json.loads((dataset / "transforms.json").read_text())
     declared = {name: {Path(path).name for path in calibration.get(name + "_filenames", [])}
                 for name in ("train", "val", "test")}
-    scores = {"validation": _score_split(run_dir, output, arms, regions, declared, "val")}
+    scores = {"validation": _score_split(run_dir, output, arms, declared, "val")}
     train, val, test = (declared[name] for name in ("train", "val", "test"))
     if train and val and test and not (test & (train | val)):
-        scores["test"] = _score_split(run_dir, output, arms, regions, declared, "test")
+        scores["test"] = _score_split(run_dir, output, arms, declared, "test")
     else:
         scores["test"] = {"status": "skipped", "reason": "A separate, explicitly declared test split is required"}
     return scores
 
 
-def _score_split(run_dir, output, arms, regions, declared, split):
+def _score_split(run_dir, output, arms, declared, split):
     data = TextureScene(run_dir=run_dir, evaluation_split=split)
     filenames = [path.name for path in data.manager.eval_dataset.image_filenames]
     expected = declared[split]
@@ -61,25 +66,22 @@ def _score_split(run_dir, output, arms, regions, declared, split):
         raise ValueError("Scoring cameras disagree with the held-out split")
 
     # Move one fitted scene onto the GPU at a time.
-    rows = {}
-    for arm, fit in arms.items():
+    rows, summary, per_region = {}, {}, {}
+    for arm, (fit, regions) in arms.items():
         values = read_gaussian_ply(fit["ply_path"])
         data.model.gauss_params = torch.nn.ParameterDict({
             key: torch.nn.Parameter(torch.as_tensor(value, device=data.device), requires_grad=False)
             for key, value in values.items()
         })
-        rows[arm] = _score_views(data, split, filenames, regions)
+        records = rows[arm] = _score_views(data, split, filenames, regions)
+        frame_psnr = [row["psnr"] for row in records if row["psnr"] is not None]
+        summary[arm] = {"psnr": float(np.mean(frame_psnr)) if frame_psnr else None}
+        for region in regions:
+            per_region.setdefault(region, {})[arm] = _summarize_region([row["regions"][region] for row in records])
         print(f"Scored {arm} on {len(filenames)} {split} views", flush=True)
 
-    summary = {arm: _summarize(records) for arm, records in rows.items()}
-    per_region = {
-        method: {arm: _summarize_region([row["regions"][method] for row in records])
-                 for arm, records in rows.items()}
-        for method in regions
-    }
     result = {"split": split, "summary": summary, "regions": per_region, "metrics": rows,
-              "filenames": filenames, "protocol": "All arms use the same masks over the edited regions. "
-              "Each method's region is also scored for every arm."}
+              "filenames": filenames, "protocol": "Each method and its matched control share the selected-patch masks."}
     path = output / ("validation.json" if split == "val" else "test.json")
     write_json(path, result)
     return {"path": str(path)}
@@ -94,16 +96,17 @@ def _score_views(data, split, filenames, regions):
         with torch.no_grad():
             prediction = data.model.get_outputs(camera)["rgb"]
         shape = valid.shape[:2]
-        masks = {
-            method: _landmark_roi(worlds, cameras, span, intrinsics, pose, shape)
-            for method, (worlds, cameras, span) in regions.items()
-        }
-        common = np.bitwise_or.reduce(list(masks.values()), axis=0)
-        mse = _masked_mse(prediction, target, valid)
-        records.append({"index": index, "mse": mse, "psnr": -10 * np.log10(max(mse, 1e-10)),
-                        **_score_region(prediction, target, valid, common),
-                        "regions": {method: _score_region(prediction, target, valid, mask)
-                                    for method, mask in masks.items()}})
+        mse = _masked_mse(prediction, target, valid) if valid.any() else None
+        region_scores = {}
+        for region, (worlds, cameras, span) in regions.items():
+            roi = _landmark_roi(worlds, cameras, span, intrinsics, pose, shape)
+            region_scores[region] = _score_region(prediction, target, valid, roi)
+        records.append({
+            "index": index,
+            "mse": mse,
+            "psnr": -10 * np.log10(max(mse, 1e-10)) if mse is not None else None,
+            "regions": region_scores,
+        })
     return records
 
 
@@ -115,10 +118,6 @@ def _score_region(prediction, target, valid, roi):
         mse = _masked_mse(prediction, target, mask)
         result.update(roi_mse=mse, roi_psnr=-10 * np.log10(max(mse, 1e-10)))
     return result
-
-
-def _summarize(records):
-    return {"psnr": float(np.mean([row["psnr"] for row in records])), **_summarize_region(records)}
 
 
 def _summarize_region(records):

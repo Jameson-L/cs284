@@ -4,6 +4,7 @@ import hashlib
 import importlib.metadata
 import json
 import re
+import sys
 import time
 from pathlib import Path
 
@@ -69,9 +70,8 @@ def run_workflow(dataset: Path, run_dir: Path, cfg: Config) -> dict:
         ply = run_dir / "baseline" / "splat.ply"
         source = latest_checkpoint(config_path)
         _export_baseline(source, ply)
-        video = render_flythrough(config_path, ply.parent)
-        state["baseline"] = {"ply_path": str(ply), "flythrough_path": str(video),
-                             "checkpoint_path": str(source)}
+        state["baseline"] = {"ply_path": str(ply), "checkpoint_path": str(source),
+                             **render_flythrough(config_path, ply.parent)}
         if cfg.texture is not None and cfg.texture.methods:
             from .texture import run_texture
 
@@ -146,6 +146,7 @@ def latest_checkpoint(config_path: Path) -> Path:
 
 def _export_baseline(source: Path, ply: Path):
     import torch
+
     from .gaussian_ply import write_gaussian_ply
     from .ns.continuation import gaussian_values
 
@@ -154,11 +155,17 @@ def _export_baseline(source: Path, ply: Path):
     write_gaussian_ply(ply, gaussian_values(checkpoint["pipeline"]))
 
 
-def render_flythrough(config_path: Path, output: Path) -> Path:
+def render_flythrough(config_path: Path, output: Path) -> dict[str, str]:
+    """Report a flythrough artifact or its rendering error."""
     video = output / "flythrough.mp4"
+    log = output / "render.log"
     command = ["ns-render", "interpolate", "--pose-source", "train", "--interpolation-steps", "8",
                "--load-config", str(config_path), "--output-path", str(video)]
-    run(command, output / "render.log")
-    if not video.is_file():
-        raise FileNotFoundError(f"Flythrough renderer did not write {video}")
-    return video
+    try:
+        run(command, log)
+        if not video.is_file():
+            raise FileNotFoundError(f"Flythrough renderer did not write {video}")
+    except (OSError, RuntimeError) as error:
+        print(f"Flythrough failed for {output}. See {log}", file=sys.stderr, flush=True)
+        return {"flythrough_error": f"{type(error).__name__}: {error}"}
+    return {"flythrough_path": str(video)}

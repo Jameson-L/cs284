@@ -33,7 +33,7 @@ def set_render_checkpoint(config_path, checkpoint, step):
     pending.replace(config_path)
 
 
-def seed_checkpoint(state, additions):
+def append_donor_gaussians(state, additions):
     """Append Gaussian seeds and zero their Adam moments, preserving the parent rows."""
     pipeline = state["pipeline"]
     prefix = gaussian_prefix(pipeline)
@@ -69,7 +69,7 @@ def continue_splatfacto(
     if additions is not None or initial_base_color is not None:
         state = torch.load(source, map_location="cpu", weights_only=False)
         if additions is not None:
-            seed_checkpoint(state, additions)
+            append_donor_gaussians(state, additions)
         else:
             pipeline = state["pipeline"]
             base = pipeline[gaussian_prefix(pipeline) + "features_dc"]

@@ -101,7 +101,7 @@ def geometric_consensus(means, a, b, ids_a, ids_b, radius, rng):
     return model, a_ids, b_ids, float(np.median(errors[selected]))
 
 
-def repeat_hypotheses(data, *, maximum_seeds=2500, seed=DEFAULT_SEED):
+def repeat_hypotheses(data, *, max_hypotheses=2500, seed=DEFAULT_SEED):
     means, descriptors = data["means"], data["descriptors"]
     if len(means) < 80:
         return
@@ -145,7 +145,7 @@ def repeat_hypotheses(data, *, maximum_seeds=2500, seed=DEFAULT_SEED):
             candidates_b = np.r_[b, matches[ia, ib]]
             outcome = geometric_consensus(means, a, b, candidates_a, candidates_b, extent[b], rng)
             if outcome is None:
-                if screening >= maximum_seeds:
+                if screening >= max_hypotheses:
                     break
                 continue
             model, ids_a, ids_b, error = outcome
@@ -168,9 +168,9 @@ def repeat_hypotheses(data, *, maximum_seeds=2500, seed=DEFAULT_SEED):
                         "score": float(score),
                     }
                 )
-            if screening >= maximum_seeds:
+            if screening >= max_hypotheses:
                 break
-        if screening >= maximum_seeds:
+        if screening >= max_hypotheses:
             break
     selected = []
     for item in sorted(global_candidates, key=lambda row: -row["score"]):

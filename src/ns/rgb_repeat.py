@@ -68,7 +68,7 @@ def refine_rgb_texture(run_dir, manifest, output, cfg):
             continue
         method_output = output / method
         method_output.mkdir()
-        regions[method] = _scoring_regions(tracks, selection)
+        method_regions = regions[method] = {method: _scoring_regions(tracks, selection)}
         control_name = "control" if len(cfg.methods) == 1 else f"{method}_control"
         method_report.update(status="complete", control=control_name)
         if method in ("color", "donor"):
@@ -76,7 +76,7 @@ def refine_rgb_texture(run_dir, manifest, output, cfg):
             method_report["added_splats"] = len(fitted["means"]) - count
         else:
             for side in ("receiver", "donor"):
-                regions[f"union_{side}"] = _scoring_regions(
+                method_regions[f"union_{side}"] = _scoring_regions(
                     tracks, [patch for patch in selection if patch["side"] == side],
                 )
             ply = method_output / "splat.ply"

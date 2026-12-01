@@ -3,6 +3,7 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
+
 def write_json(path: Path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")

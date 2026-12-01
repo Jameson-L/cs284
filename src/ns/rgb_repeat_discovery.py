@@ -21,7 +21,7 @@ from gamesplat.repeat_registration import repeat_hypotheses, verify_in_reserved_
 
 
 def discover_rgb_repeats(data, maximum_frames, *, seed=DEFAULT_SEED):
-    # OpenCV stores the RANSAC seed on the calling thread.
+    # Seed OpenCV's FLANN matching on this thread.
     cv2.setRNGSeed(seed % (2**31))
     dataset = data.dataset_path
     parser = copy.deepcopy(data.config.pipeline.datamanager.dataparser)

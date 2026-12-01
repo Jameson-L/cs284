@@ -52,13 +52,12 @@ def run_texture(run_dir, cfg, output=None):
         fit_report, regions = refine_rgb_texture(run_dir, manifest, output, cfg)
         report.update(fit_report)
         complete = {method: fit for method, fit in report["methods"].items() if fit["status"] == "complete"}
-        for method, fit in complete.items():
-            fit["flythrough_path"] = str(render_flythrough(Path(fit["config_path"]), output / method))
         if complete:
             from .ns.texture_validation import score_texture
 
-            arms = {**complete, **report["controls"]}
-            report["scores"] = score_texture(run_dir, output, arms, regions)
+            report["scores"] = score_texture(run_dir, output, complete, report["controls"], regions)
+        for method, fit in complete.items():
+            fit.update(render_flythrough(Path(fit["config_path"]), output / method))
         if report["source_manifest_sha256"] != file_sha256(manifest_path):
             raise RuntimeError("Source run changed during texture refinement")
         report.update(status="complete" if complete else "skipped", elapsed_seconds=time.monotonic()-start)

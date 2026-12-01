@@ -32,6 +32,7 @@ gpu_image = (
               timeout=14400, max_containers=1)
 def workflow(action: str, scene: str, run_id: str, config: dict, texture_output: str = ""):
     import os
+
     import torch
 
     volume.reload()
