@@ -99,7 +99,7 @@ def refine_rgb_texture(run_dir, manifest, output, cfg):
     torch.cuda.empty_cache()
 
     for method, transfer in pending.items():
-        steps = cfg.refinement_iterations
+        steps = cfg.iterations
         control_name = methods[method]["control"]
         receiver_rows = transfer["receiver_rows"]
         controls[control_name] = continue_splatfacto(

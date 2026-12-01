@@ -176,7 +176,7 @@ def fit_union(data, original, pairs, cfg):
         references = [data.model.get_outputs(batch["camera"])["rgb"].detach().clone() for batch in batches]
 
     rng = np.random.default_rng(cfg.seed)
-    iterations = cfg.refinement_iterations
+    iterations = cfg.iterations
     epochs = (iterations + len(batches) - 1) // len(batches)
     schedule = np.concatenate([rng.permutation(len(batches)) for _ in range(epochs)])[:iterations]
     shared = PatchScene(background, templates)

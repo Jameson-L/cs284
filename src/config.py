@@ -31,7 +31,7 @@ class TextureConfig:
 
     methods: list[str] = field(default_factory=list)
     seed: int = DEFAULT_SEED
-    refinement_iterations: int = 2000
+    iterations: int = 2000
     guidance_weight: float = 0.0
 
     def validate(self):
@@ -41,8 +41,8 @@ class TextureConfig:
             raise ValueError("texture.methods must not contain duplicates")
         if type(self.seed) is not int or self.seed < 0:
             raise ValueError("texture.seed must be a non-negative integer")
-        if type(self.refinement_iterations) is not int or self.refinement_iterations < 1:
-            raise ValueError("texture.refinement_iterations must be a positive integer")
+        if type(self.iterations) is not int or self.iterations < 1:
+            raise ValueError("texture.iterations must be a positive integer")
         if (type(self.guidance_weight) not in (int, float) or not isfinite(self.guidance_weight)
                 or self.guidance_weight < 0):
             raise ValueError("texture.guidance_weight must be a finite non-negative number")

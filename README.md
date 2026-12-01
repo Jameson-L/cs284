@@ -57,7 +57,7 @@ train:
 texture:
   methods: [color, donor, union]
   seed: 42
-  refinement_iterations: 2000
+  iterations: 2000
   guidance_weight: 0.0
 ```
 
