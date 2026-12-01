@@ -22,9 +22,9 @@ def rebind_loaded_splatfacto_parameters(trainer):
         old = group["params"]
         if len(old) != len(live):
             raise ValueError(f"Parameter count changed for {name}")
-        if all(before is after for before, after in zip(old, live)):
+        if all(before is after for before, after in zip(old, live, strict=True)):
             continue
-        for before, after in zip(old, live):
+        for before, after in zip(old, live, strict=True):
             if before is after:
                 continue
             if before not in optimizer.state:
@@ -66,7 +66,7 @@ def freeze_outside_rows(trainer, editable):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument("--editable-gaussians", required=True)
-    parser.add_argument("--donor-guidance")
+    parser.add_argument("--transfer-guidance")
     options, args = parser.parse_known_args()
     sys.argv[1:] = args
 
@@ -74,11 +74,11 @@ if __name__ == "__main__":
         rebind_loaded_splatfacto_parameters(trainer)
         editable = torch.load(options.editable_gaussians, map_location="cpu", weights_only=True)
         freeze_outside_rows(trainer, editable)
-        if options.donor_guidance is not None:
-            from .guidance import add_donor_guidance
+        if options.transfer_guidance is not None:
+            from .guidance import add_transfer_guidance
 
-            specification = torch.load(options.donor_guidance, map_location="cpu", weights_only=True)
-            add_donor_guidance(trainer.pipeline.model, specification, editable)
+            specification = torch.load(options.transfer_guidance, map_location="cpu", weights_only=True)
+            add_transfer_guidance(trainer.pipeline.model, specification, editable)
 
     Trainer._load_checkpoint = load_and_prepare
     entrypoint()

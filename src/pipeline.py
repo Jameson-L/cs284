@@ -28,7 +28,7 @@ def run_workflow(dataset: Path, run_dir: Path, cfg: Config) -> dict:
     if dataset == run_dir or dataset in run_dir.parents or run_dir in dataset.parents:
         raise ValueError("Dataset and run directory must be separate, non-nested paths")
     manifest_path = run_dir.with_name(run_dir.name + "-workflow.json")
-    if run_dir.exists() or manifest_path.exists():
+    if run_dir.exists():
         raise FileExistsError(f"Workflow already exists at {run_dir}")
     state = {"status": "running", "current_stage": "train"}
     write_json(manifest_path, state, exclusive=True)
@@ -47,7 +47,8 @@ def run_workflow(dataset: Path, run_dir: Path, cfg: Config) -> dict:
 
             state["current_stage"] = "texture"
             write_json(manifest_path, state)
-            comparison = run_texture(run_dir, cfg.texture)
+            comparison = run_texture(run_dir, dataset, config_path, source,
+                                     manifest["dataset_sha256"], cfg.texture)
             state["texture"] = {"status": comparison["status"], "report_path": comparison["report_path"]}
     except Exception as exc:
         state.update(status="failed", error=f"{type(exc).__name__}: {exc}")

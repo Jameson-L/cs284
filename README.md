@@ -10,9 +10,11 @@ Download the Stronghold, sparse Stronghold, and Winery ZIPs from
 before passing it to `--dataset`. Per-run results are in [`data/`](data/).
 
 For your own scene, provide undistorted images and a Nerfstudio
-`transforms.json` or a COLMAP text model in `sparse/0/` alongside `images/`.
-GameSplat splits COLMAP input automatically. For a separate Nerfstudio test
-split, declare `train_filenames`, `val_filenames`, and `test_filenames`.
+`transforms.json` or a COLMAP text model. The COLMAP layout uses `images/` and
+`sparse/0/` with `cameras.txt`, `images.txt`, and `points3D.txt` containing
+at least four usable sparse points. GameSplat splits COLMAP input automatically.
+For a separate Nerfstudio test split, declare `train_filenames`,
+`val_filenames`, and `test_filenames`.
 
 ## Run
 

@@ -19,6 +19,17 @@ SH_SHARED_WEIGHT = .8
 GEOMETRY = ("means", "scales", "quats", "opacities")
 
 
+def _bounded_geometry(name, base, delta, radius):
+    change = delta.tanh()
+    if name == "means":
+        return base + .5 * radius * change
+    if name == "scales":
+        return base + math.log(1.5) * change
+    if name == "quats":
+        return quaternion_product(rotation_quaternion(math.pi / 12 * change), base)
+    return base + 4 * change
+
+
 class RepeatTemplate(torch.nn.Module):
     """Materialize two world-space instances of a donor-coordinate template."""
 
@@ -53,7 +64,6 @@ class RepeatTemplate(torch.nn.Module):
         if name in ("features_dc", "features_rest"):
             delta = self.delta["features_dc"] if name == "features_dc" else self.harmonics
             offsets = self.dc_offsets if name == "features_dc" else self.sh_offsets
-            # The shared coefficients start at base / lambda, with zero instance offsets.
             copies = base + SH_SHARED_WEIGHT * delta + (1 - SH_SHARED_WEIGHT) * offsets
             donor, receiver = copies.unbind(0)
             if name == "features_rest":
@@ -61,19 +71,16 @@ class RepeatTemplate(torch.nn.Module):
                 coefficients = torch.cat((torch.zeros_like(self.template["features_dc"][:, None]), receiver), dim=1)
                 receiver = self.rotate_harmonics(coefficients, quaternion_matrix(self.receiver_rotation()))[:, 1:]
         else:
-            delta = self.delta[name]
+            donor = _bounded_geometry(name, base, self.delta[name], self.radius)
             if name == "means":
-                donor = base + .5 * self.radius * delta.tanh()
                 rotation = quaternion_matrix(self.receiver_rotation())
                 receiver = self.scale * ((donor - self.center) @ rotation.T) + self.receiver_center + self.pose_translation
             elif name == "scales":
-                donor = base + math.log(1.5) * delta.tanh()
                 receiver = donor + math.log(self.scale)
             elif name == "quats":
-                donor = quaternion_product(rotation_quaternion(math.pi / 12 * delta.tanh()), base)
                 receiver = quaternion_product(self.receiver_rotation(), donor)
             else:
-                donor = receiver = base + 4 * delta.tanh()
+                receiver = donor
         return torch.cat((donor, receiver))
 
     def regularization(self):
@@ -101,14 +108,8 @@ class Patch(torch.nn.Module):
 
     def __getitem__(self, name):
         base, delta = self.original[name], self.delta[name]
-        if name == "means":
-            return base + .5 * self.radius * delta.tanh()
-        if name == "scales":
-            return base + math.log(1.5) * delta.tanh()
-        if name == "quats":
-            return quaternion_product(rotation_quaternion(math.pi / 12 * delta.tanh()), base)
-        if name == "opacities":
-            return base + 4 * delta.tanh()
+        if name in GEOMETRY:
+            return _bounded_geometry(name, base, delta, self.radius)
         return base + delta
 
     def regularization(self):
@@ -241,7 +242,7 @@ def _fit_crops(model, scene, optimizer, batches, references, schedule, original,
         for step, index in enumerate(schedule):
             batch = batches[index]
             decay = 1 - .9 * step / iterations
-            for group, rate in zip(optimizer.param_groups, rates):
+            for group, rate in zip(optimizer.param_groups, rates, strict=True):
                 group["lr"] = rate * decay
             optimizer.zero_grad(set_to_none=True)
             prediction = model.get_outputs(batch["camera"])["rgb"]

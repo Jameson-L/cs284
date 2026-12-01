@@ -104,6 +104,11 @@ def rotate_harmonics(values, rotation):
     return rotated[:, 0], rotated[:, 1:]
 
 
+def transform_centers(means, rotation, translation, scale):
+    tensor = means.new_tensor
+    return scale * (means @ tensor(rotation).T) + tensor(translation)
+
+
 def transform_gaussians(values, rotation, translation, scale):
     """Place ordinary Gaussian parameters into a new world coordinate frame."""
     tensor = values["means"].new_tensor
@@ -111,7 +116,7 @@ def transform_gaussians(values, rotation, translation, scale):
     dc, harmonics = rotate_harmonics(values, rotation)
     return {
         **values,
-        "means": scale * (values["means"] @ tensor(rotation).T) + tensor(translation),
+        "means": transform_centers(values["means"], rotation, translation, scale),
         "scales": values["scales"] + np.log(scale),
         "quats": quaternion_product(rotation_quaternion(tensor(rotation_vector)), values["quats"]),
         "features_dc": dc,

@@ -17,8 +17,8 @@ def write_json(path: Path, value, *, exclusive=False):
     tmp.replace(path)
 
 
-def run(command: list[str], log: Path):
-    """No shell interpolation; preserve full external-program logs on failures."""
+def run_logged(command: list[str], log: Path):
+    """Write subprocess output to a log and include its tail on failure."""
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("a") as out:
         out.write(f"\n{datetime.now(timezone.utc).isoformat()} {command!r}\n")
@@ -36,13 +36,3 @@ def file_sha256(path):
         for chunk in iter(lambda: stream.read(1024*1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
-
-
-def resolve_manifest_path(run_dir, value):
-    """Read run-relative paths and older manifests written relative to the cwd."""
-    path = Path(value)
-    candidates = [path] if path.is_absolute() else [Path(run_dir)/path, path]
-    for candidate in candidates:
-        if candidate.exists():
-            return candidate.resolve()
-    raise FileNotFoundError(f"Source run path does not exist: {value}")

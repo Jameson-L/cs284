@@ -6,22 +6,24 @@ import cv2
 import numpy as np
 import torch
 
-from ..config import TRANSFER_STRENGTHS
-from ..projection import pixel_project
-from .scene import crop_camera
-from .transform import transform_gaussians
+from .scene import camera_calibration, crop_camera, pixel_project
+from .transform import rotate_harmonics, transform_centers, transform_gaussians
+
+TRANSFER_STRENGTHS = (0.0625, 0.125, 0.25, 0.5, 1.0)
 
 
 def _visibility_batch(data, i, world):
-    crop = crop_camera(data, i, world, padding=24)
-    if crop is None:
+    camera = data.camera(i)
+    pixels, depth = pixel_project(world, *camera_calibration(camera))
+    if (depth <= 0).any():
         return None
-    camera, (x0, y0, x1, y1) = crop
+    bounds = crop_camera(camera, pixels, padding=24)
+    if bounds is None:
+        return None
+    x0, y0, x1, y1 = bounds
     image, valid = data.batch(i)
     image = image[y0:y1, x0:x1].clone()
     valid = valid[y0:y1, x0:x1].clone()
-    k, pose = data.calibration(i)
-    pixels, _ = pixel_project(world, k, pose)
     hull = cv2.convexHull(np.asarray(pixels - [x0, y0], np.float32))
     whole = data.manager.train_dataset.cameras
     if not 48 <= cv2.contourArea(hull) <= 0.17 * int(whole.height[i] * whole.width[i]):
@@ -95,14 +97,11 @@ def _fit_union_pairs(data, original, pairs, cfg):
         for pair in pairs:
             crops = score_repeat_crops(data, values, pair["receiver"]["reserved"])
             original_crops = pair["stock"]
-            pooled = np.average([row["mse"] for row in crops], weights=[row["pixels"] for row in crops])
-            original_pooled = np.average(
-                [row["mse"] for row in original_crops], weights=[row["pixels"] for row in original_crops],
-            )
+            before, after, wins = _compare_crops(crops, original_crops, floor_result=False)
             reserved.append({
                 "candidate_index": pair["candidate"]["candidate_index"],
-                "error_reduction": float(1 - pooled / max(original_pooled, 1e-12)),
-                "views_improved": sum(a["mse"] < b["mse"] for a, b in zip(crops, original_crops, strict=True)),
+                "error_reduction": float(1 - after / before),
+                "views_improved": wins,
                 "views": len(crops),
             })
     return fitted, details, (control, control_details)
@@ -192,9 +191,14 @@ class _SplatOwnership:
         return candidate_ids[indices]
 
 
-def _pooled_mse(crops):
+def _pooled_mse(crops, *, floor=1e-12):
     error = np.average([row["mse"] for row in crops], weights=[row["pixels"] for row in crops])
-    return max(float(error), 1e-12)
+    return max(float(error), floor)
+
+
+def _compare_crops(crops, reference, *, floor_result=True):
+    wins = sum(a["mse"] < b["mse"] for a, b in zip(crops, reference, strict=True))
+    return _pooled_mse(reference), _pooled_mse(crops, floor=1e-12 if floor_result else 0), wins
 
 
 def _rank_repeats(ownership, tracks, candidates):
@@ -329,17 +333,17 @@ def _fit_transfer_repeats(ownership, ranked, coverage, method):
 
     def measure(fitted, reserved_crops, original_crops):
         crops = score_repeat_crops(data, fitted, reserved_crops)
-        wins = sum(a["mse"] < b["mse"] for a, b in zip(crops, original_crops))
-        return 1 - _pooled_mse(crops) / _pooled_mse(original_crops), wins
+        before, after, wins = _compare_crops(crops, original_crops)
+        return 1 - after / before, wins
 
     trials, accepted = [], []
     for repeat in ranked:
         candidate = repeat.candidate
         reserved_crops = repeat.reserved_crops
         donor = {key: value[repeat.donor_ids].clone() for key, value in original.items()}
-        additions = transform_gaussians(
-            donor, np.asarray(candidate["rotation"]), np.asarray(candidate["translation"]), candidate["scale"],
-        )
+        rotation = np.asarray(candidate["rotation"])
+        translation = np.asarray(candidate["translation"])
+        scale = candidate["scale"]
         alternatives = []
         if color_only:
             receiver_ids = ownership.find(repeat.receiver_world, repeat.receiver_crops)
@@ -348,8 +352,10 @@ def _fit_transfer_repeats(ownership, ranked, coverage, method):
                                "reason": "No owned receiver splats for the base-color edit"})
                 continue
             receiver_ids = np.sort(receiver_ids)
-            _, nearest = cKDTree(additions["means"].cpu().numpy()).query(positions[receiver_ids])
-            donor_base = additions["features_dc"].cpu()[nearest]
+            centers = transform_centers(donor["means"], rotation, translation, scale)
+            _, nearest = cKDTree(centers.cpu().numpy()).query(positions[receiver_ids])
+            # Keep the original SH projection's rounding for strength screening.
+            donor_base = rotate_harmonics(donor, rotation)[0].cpu()[nearest]
             base = original["features_dc"]
             receiver_rows = torch.from_numpy(receiver_ids).to(base.device)
             receiver_base = base[receiver_rows].cpu()
@@ -359,6 +365,7 @@ def _fit_transfer_repeats(ownership, ranked, coverage, method):
                 copied[receiver_rows] = receiver_base.lerp(donor_base, strength).to(base)
                 alternatives.append((*measure(color_scene, reserved_crops, repeat.original_scores), strength))
         else:
+            additions = transform_gaussians(donor, rotation, translation, scale)
             alpha = additions["opacities"].sigmoid()
             fitted = {key: torch.cat((value, additions[key])) for key, value in original.items()}
             for strength in TRANSFER_STRENGTHS:
@@ -402,17 +409,37 @@ def _fit_transfer_repeats(ownership, ranked, coverage, method):
             }
         )
 
-    def combine(edits):
-        if color_only:
-            base = original["features_dc"].clone()
-            for edit in edits:
-                base[edit["receiver_rows"]] = edit["color_edit"]
-            return {**original, "features_dc": base}
-        return {
-            key: torch.cat((value, *(edit["additions"][key] for edit in edits)))
-            for key, value in original.items()
-        }
+    fitted, selected, combined_trials = _select_transfers(data, original, accepted, color_only)
+    report = {
+        "coverage": coverage,
+        "trials": trials,
+        "combined_trials": combined_trials,
+        "candidates": [edit["candidate"] for edit in selected],
+    }
+    if not selected:
+        return None, [], report, None
+    if not color_only:
+        for edit in selected:
+            edit["owned_receiver_ids"] = ownership.find(edit["world"], edit["train"])
+        if not any(len(edit["owned_receiver_ids"]) for edit in selected):
+            report["skip_reason"] = "No original receiver splats qualified for the matched frozen control"
+            return None, [], report, None
+    return fitted, selected, report, None
 
+
+def _compose_transfer(original, edits, color_only):
+    if color_only:
+        base = original["features_dc"].clone()
+        for edit in edits:
+            base[edit["receiver_rows"]] = edit["color_edit"]
+        return {**original, "features_dc": base}
+    return {
+        key: torch.cat((value, *(edit["additions"][key] for edit in edits)))
+        for key, value in original.items()
+    }
+
+
+def _select_transfers(data, original, accepted, color_only):
     selected = []
     for edit in sorted(accepted, key=lambda item: -item["score"]):
         world = edit["world"]
@@ -428,13 +455,12 @@ def _fit_transfer_repeats(ownership, ranked, coverage, method):
     fitted = None
     combined_trials = {}
     while selected:
-        fitted = combine(selected)
+        fitted = _compose_transfer(original, selected, color_only)
         retained = []
         for edit in selected:
             combined = score_repeat_crops(data, fitted, edit["reserved"])
             original_crops = edit["comparison"]
-            before, after = _pooled_mse(original_crops), _pooled_mse(combined)
-            wins = sum(a["mse"] < b["mse"] for a, b in zip(combined, original_crops))
+            before, after, wins = _compare_crops(combined, original_crops)
             passes = bool(after < 0.995 * before and wins > len(original_crops) / 2)
             index = edit["candidate"]["candidate_index"]
             combined_trials[index] = {
@@ -450,27 +476,24 @@ def _fit_transfer_repeats(ownership, ranked, coverage, method):
             break
         # Removing an edit can change the rendered score of a surviving patch.
         selected = retained
-    report = {
-        "coverage": coverage,
-        "trials": trials,
-        "combined_trials": list(combined_trials.values()),
-        "candidates": [edit["candidate"] for edit in selected],
-    }
-    if not selected:
+    return fitted, selected, list(combined_trials.values())
+
+
+def rank_repeats(data, tracks, candidates):
+    if not candidates:
+        return None, [], []
+    ownership = _SplatOwnership(data, tracks["camera_stations"])
+    return ownership, *_rank_repeats(ownership, tracks, candidates)
+
+
+def fit_rgb_repeats(ownership, ranked, coverage, method, cfg):
+    if ownership is None:
+        report = {"coverage": coverage, "trials": [], "candidates": []}
+        if method == "union":
+            report.update(donor_splats=0, receiver_splats=0)
+        else:
+            report["combined_trials"] = []
         return None, [], report, None
-    if not color_only:
-        for edit in selected:
-            edit["owned_receiver_ids"] = ownership.find(edit["world"], edit["train"])
-        if not any(len(edit["owned_receiver_ids"]) for edit in selected):
-            report["skip_reason"] = "No original receiver splats qualified for the matched frozen control"
-            return None, [], report, None
-    return fitted, selected, report, None
-
-
-def fit_rgb_repeats(data, tracks, candidates, method, cfg):
-    """Rank repeat coverage and fit the selected method."""
-    ownership = _SplatOwnership(data, tracks.get("camera_stations"))
-    ranked, coverage = _rank_repeats(ownership, tracks, candidates)
     if method == "union":
         return _fit_union_repeats(ownership, ranked, coverage, cfg)
     return _fit_transfer_repeats(ownership, ranked, coverage, method)

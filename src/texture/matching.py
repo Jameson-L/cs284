@@ -5,8 +5,9 @@ from itertools import pairwise
 import cv2
 import numpy as np
 
-from ..config import DEFAULT_SEED
 from .tracks import project
+
+MAX_HYPOTHESES = 2500
 
 
 def fit_similarity(source, target):
@@ -101,7 +102,7 @@ def geometric_consensus(means, a, b, ids_a, ids_b, radius, rng):
     return model, a_ids, b_ids, float(np.median(errors[selected]))
 
 
-def repeat_hypotheses(data, *, max_hypotheses=2500, seed=DEFAULT_SEED):
+def repeat_hypotheses(data, *, seed):
     means, descriptors = data["means"], data["descriptors"]
     if len(means) < 80:
         return
@@ -121,7 +122,7 @@ def repeat_hypotheses(data, *, max_hypotheses=2500, seed=DEFAULT_SEED):
         (seed_order[: len(seed_order) // 3], rng.permutation(seed_order[len(seed_order) // 3 :]))
     )
     for a in seed_order:
-        for b, difference in zip(neighbors[a], squared[a]):
+        for b, difference in zip(neighbors[a], squared[a], strict=True):
             if a == b or difference > 0.24:
                 continue
             a, b = int(a), int(b)
@@ -145,7 +146,7 @@ def repeat_hypotheses(data, *, max_hypotheses=2500, seed=DEFAULT_SEED):
             candidates_b = np.r_[b, matches[ia, ib]]
             outcome = geometric_consensus(means, a, b, candidates_a, candidates_b, extent[b], rng)
             if outcome is None:
-                if screening >= max_hypotheses:
+                if screening >= MAX_HYPOTHESES:
                     break
                 continue
             model, ids_a, ids_b, error = outcome
@@ -168,9 +169,9 @@ def repeat_hypotheses(data, *, max_hypotheses=2500, seed=DEFAULT_SEED):
                         "score": float(score),
                     }
                 )
-            if screening >= max_hypotheses:
+            if screening >= MAX_HYPOTHESES:
                 break
-        if screening >= max_hypotheses:
+        if screening >= MAX_HYPOTHESES:
             break
     selected = []
     for item in sorted(global_candidates, key=lambda row: -row["score"]):

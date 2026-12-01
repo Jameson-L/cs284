@@ -77,7 +77,7 @@ def visible_in_both(source, target, target_index, f_matrix, max_distance):
     return matches
 
 
-def pair_matches(first, second, pose_a, pose_b, k_a, k_b, index_a, index_b, max_distance=1.8):
+def pair_matches(first, second, pose_a, pose_b, k_a, k_b, index_a, index_b, *, max_distance):
     if np.linalg.norm(pose_a[:, 3] - pose_b[:, 3]) < 1e-5:
         return []
     f = fundamental(pose_a, pose_b, k_a, k_b)
@@ -94,7 +94,7 @@ def project(points, poses, intrinsics):
     return xyw[:, :2] / np.maximum(xyw[:, 2:], 1e-12), camera[:, 2]
 
 
-def fit_track(xy, poses, intrinsics, max_error=2.2, min_angle=1.25):
+def fit_track(xy, poses, intrinsics):
     homog = np.column_stack((xy, np.ones(len(xy))))
     camera_rays = np.linalg.solve(intrinsics, homog[..., None]).squeeze(-1)
     world_rays = np.einsum("nij,nj->ni", poses[:, :, :3], camera_rays)
@@ -105,21 +105,17 @@ def fit_track(xy, poses, intrinsics, max_error=2.2, min_angle=1.25):
     rhs = np.einsum("nij,nj->ni", normals, centers)
     mask = np.ones(len(xy), bool)
 
-    def solve(ids):
-        try:
-            return np.linalg.solve(normals[ids].sum(0), rhs[ids].sum(0))
-        except np.linalg.LinAlgError:
-            return None
-
+    minimum_ray_dot = np.cos(np.deg2rad(1.25))
     for _ in range(4):
-        if mask.sum() < 3 or ray_dot[np.ix_(mask, mask)].min() > np.cos(np.deg2rad(min_angle)):
+        if mask.sum() < 3 or ray_dot[np.ix_(mask, mask)].min() > minimum_ray_dot:
             return None
-        point = solve(mask)
-        if point is None:
+        try:
+            point = np.linalg.solve(normals[mask].sum(0), rhs[mask].sum(0))
+        except np.linalg.LinAlgError:
             return None
         pixels, depth = project(point, poses, intrinsics)
         errors = np.linalg.norm(xy - pixels, axis=-1)
-        keep = (errors <= max_error) & (depth > 0)
+        keep = (errors <= 2.2) & (depth > 0)
         if keep.sum() >= 3:
             if np.array_equal(keep, mask):
                 sampling = np.sqrt(intrinsics[:, 0, 0] * intrinsics[:, 1, 1]) / np.maximum(
@@ -172,7 +168,7 @@ def view_graph(poses, stations, neighbors=7):
     return [sorted(rows) for rows in graph]
 
 
-def track_features(features, poses, intrinsics, graph, max_distance=2.0):
+def track_features(features, poses, intrinsics, graph, *, max_distance):
     """Merge mutual matches into tracks with at most one point per frame."""
     starts = np.r_[0, np.cumsum([len(item.xy) for item in features])]
     frame_of = np.repeat(np.arange(len(features)), np.diff(starts))

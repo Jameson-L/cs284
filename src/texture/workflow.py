@@ -1,7 +1,6 @@
 """Discover repeats, fit texture methods, and score one baseline."""
 
 import copy
-import json
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -11,65 +10,50 @@ import numpy as np
 import torch
 import yaml
 
-from ..checkpoint import gaussian_prefix, latest_checkpoint, load_checkpoint
-from ..colmap import dataset_sha256
-from ..io import file_sha256, resolve_manifest_path, write_json
+from ..baseline import EXPERIMENT, TIMESTAMP
+from ..checkpoint import gaussian_prefix, load_checkpoint
+from ..colmap import calibration_sha256, declared_splits, image_path
+from ..io import file_sha256, write_json
 from ..ply import write_gaussian_ply
 from ..render import render_flythrough
 from .continuation import continue_splatfacto
 from .discover import discover_rgb_repeats
-from .fit import fit_rgb_repeats
-from .scene import TextureScene
+from .fit import fit_rgb_repeats, rank_repeats
+from .scene import TextureScene, camera_calibration
+from .score import score_texture
 
 
-def run_texture(run_dir, cfg):
+def run_texture(run_dir, dataset, source_config, source, calibration_hash, cfg):
     """Compare the configured texture methods on one completed baseline."""
-    if cfg is None or not cfg.methods:
-        raise ValueError("Select at least one method in texture.methods")
-    cfg.validate()
-    run_dir = Path(run_dir).resolve()
-    if not run_dir.is_dir():
-        raise FileNotFoundError(f"Baseline run directory does not exist: {run_dir}")
-    manifest_path = run_dir / "run.json"
-    manifest = json.loads(manifest_path.read_text())
-    if manifest.get("status") != "complete":
-        raise ValueError("Texture refinement requires a completed source reconstruction")
-    if not manifest.get("dataset") or not manifest.get("config_path"):
-        raise ValueError("The baseline run manifest must record the dataset and Nerfstudio config paths")
-    dataset = resolve_manifest_path(run_dir, manifest["dataset"])
-    transforms = dataset / "transforms.json"
-    if not transforms.is_file():
-        raise FileNotFoundError(f"Texture refinement requires dataset calibration at {transforms}")
-    source_config = resolve_manifest_path(run_dir, manifest["config_path"])
-    if not source_config.is_file():
-        raise FileNotFoundError(f"Nerfstudio config file does not exist: {source_config}")
-    source = latest_checkpoint(source_config)
-
     output = run_dir / "texture"
     report_path = output / "report.json"
-    outputs = [output / arm for method in cfg.methods for arm in (method, f"{method}_control")]
-    outputs.extend((report_path, output / "validation.json", output / "test.json"))
-    conflicts = [str(path) for path in outputs if path.exists() or path.is_symlink()]
-    if conflicts:
-        raise FileExistsError(f"Texture output already exists: {', '.join(conflicts)}")
-    output.mkdir(exist_ok=True)
+    output.mkdir()
     report = {"status": "running", "configuration": asdict(cfg),
-              "source_run_dir": str(run_dir), "source_manifest_sha256": file_sha256(manifest_path),
+              "source_run_dir": str(run_dir), "source_manifest_sha256": file_sha256(run_dir / "run.json"),
               "output": str(output), "report_path": str(report_path)}
-    write_json(report_path, report, exclusive=True)
+    write_json(report_path, report)
     start = time.monotonic()
     try:
-        fit_report, regions = _fit_methods(run_dir, manifest, output, cfg, dataset=dataset, source=source)
-        report.update(fit_report)
+        if calibration_sha256(dataset) != calibration_hash:
+            raise ValueError("The calibrated dataset changed after training")
+        splits = declared_splits(dataset)
+        source_hash = file_sha256(source)
+        fit_report, regions, transfers = _fit_methods(
+            dataset, source_config, source, splits, output, cfg,
+        )
+        if transfers:
+            torch.cuda.empty_cache()
+            _continue_transfers(dataset, source, source_hash, output, cfg, fit_report, transfers)
+        report.update(fit_report, dataset_sha256=calibration_hash, source_checkpoint_sha256=source_hash)
         complete = {method: fit for method, fit in report["methods"].items() if fit["status"] == "complete"}
         if complete:
-            from .score import score_texture
-
-            report["scores"] = score_texture(run_dir, output, complete, report["controls"], regions)
+            report["scores"] = score_texture(
+                dataset, source_config, splits, output, complete, report["controls"], regions,
+            )
         for name, fit in {**complete, **report["controls"]}.items():
             fit.update(render_flythrough(Path(fit["config_path"]), output / name))
-        if report["source_manifest_sha256"] != file_sha256(manifest_path):
-            raise RuntimeError("Source run changed during texture refinement")
+        if file_sha256(source) != source_hash:
+            raise RuntimeError("The source checkpoint changed during texture refinement")
         report.update(status="complete" if complete else "skipped", elapsed_seconds=time.monotonic()-start)
         write_json(report_path, report)
     except Exception as exc:
@@ -80,23 +64,18 @@ def run_texture(run_dir, cfg):
     return report
 
 
-def _fit_methods(run_dir, manifest, output, cfg, *, dataset, source):
+def _fit_methods(dataset, source_config, source, splits, output, cfg):
     cv2.setNumThreads(1)
-    dataset_hash = dataset_sha256(dataset)
-    if "dataset_sha256" in manifest and dataset_hash != manifest["dataset_sha256"]:
-        raise ValueError("The calibrated dataset changed after training")
-    source_hash = file_sha256(source)
-
-    data = TextureScene(run_dir=run_dir)
+    data = TextureScene(dataset, source_config)
     if data.checkpoint_path.resolve() != source:
         raise ValueError("The reconstruction checkpoint differs from the latest checkpoint")
-    tracks, candidates = discover_rgb_repeats(data, seed=cfg.seed)
+    tracks, candidates = discover_rgb_repeats(data, splits, seed=cfg.seed)
     if candidates:
-        names = [path.name for path in data.manager.train_dataset.image_filenames]
+        names = [image_path(dataset, path) for path in data.manager.train_dataset.image_filenames]
         if names != tracks["training_names"].tolist():
             raise ValueError("Repeat discovery cameras differ from the training cameras")
         for index in np.linspace(0, len(names) - 1, 8).astype(int):
-            intrinsics, pose = data.calibration(int(index))
+            intrinsics, pose = camera_calibration(data.camera(int(index)))
             expected_intrinsics = tracks["intrinsics"][index][[0, 1, 0, 1], [0, 1, 2, 2]]
             if not np.allclose(
                 pose, tracks["poses"][index] * [1, -1, -1, 1], atol=2e-5
@@ -108,18 +87,17 @@ def _fit_methods(run_dir, manifest, output, cfg, *, dataset, source):
     regions = {}
     report = {
         "dataset": str(dataset),
-        "dataset_sha256": dataset_hash,
         "source_step": data.step,
         "source_checkpoint": str(source),
-        "source_checkpoint_sha256": source_hash,
         "discovered_repeats": len(candidates),
         "methods": methods,
         "controls": controls,
     }
-    pending = {}
+    transfers = {}
     count = len(data.model.gauss_params["means"])
+    ownership, ranked, coverage = rank_repeats(data, tracks, candidates)
     for method in cfg.methods:
-        fitted, selection, fit, control = fit_rgb_repeats(data, tracks, candidates, method, cfg)
+        fitted, selection, fit, control = fit_rgb_repeats(ownership, ranked, coverage, method, cfg)
         method_report = methods[method] = {"repeat_fit": fit}
         if fitted is None:
             reason = ("No verified 3D repeat supported union fitting" if method == "union"
@@ -132,7 +110,7 @@ def _fit_methods(run_dir, manifest, output, cfg, *, dataset, source):
         control_name = f"{method}_control"
         method_report.update(status="complete", control=control_name)
         if method in ("color", "donor"):
-            pending[method] = _transfer_parameters(fitted, selection, method, count)
+            transfers[method] = _transfer_parameters(fitted, selection, method, count)
             method_report["added_splats"] = len(fitted["means"]) - count
         else:
             for side in ("receiver", "donor"):
@@ -147,27 +125,26 @@ def _fit_methods(run_dir, manifest, output, cfg, *, dataset, source):
             controls[control_name] = {**control_details, **_export_union_model(data, control_values, control_output)}
             del control_values
         del fitted, selection, control
-    del data
-    torch.cuda.empty_cache()
+    return report, regions, transfers
 
-    for method, transfer in pending.items():
-        steps = cfg.iterations
+
+def _continue_transfers(dataset, source, source_hash, output, cfg, report, transfers):
+    methods, controls = report["methods"], report["controls"]
+    for method, transfer in transfers.items():
         control_name = methods[method]["control"]
         receiver_rows = transfer["receiver_rows"]
         controls[control_name] = continue_splatfacto(
-            dataset, source, output / control_name, steps, seed=cfg.seed, editable_rows=receiver_rows,
+            dataset, source, output / control_name, cfg.iterations, source_hash=source_hash,
+            seed=cfg.seed, editable_rows=receiver_rows,
         )
         editable_rows = receiver_rows
         if method == "donor":
             editable_rows = torch.cat((receiver_rows, transfer["guide"]["rows"]))
         guidance = {**transfer["guide"], "weight": cfg.guidance_weight} if cfg.guidance_weight else None
         methods[method].update(continue_splatfacto(
-            dataset, source, output / method, steps, seed=cfg.seed, editable_rows=editable_rows,
-            donor_guidance=guidance, **transfer["initialization"],
+            dataset, source, output / method, cfg.iterations, source_hash=source_hash,
+            seed=cfg.seed, editable_rows=editable_rows, guidance=guidance, **transfer["initialization"],
         ))
-    if file_sha256(source) != source_hash:
-        raise RuntimeError("The source checkpoint changed during repeat refinement")
-    return report, regions
 
 
 def _transfer_parameters(fitted, selection, method, count):
@@ -197,19 +174,12 @@ def _scoring_regions(tracks, selection):
 
 
 def _export_union_model(data, parameters, output):
-    values = {key: value.cpu().numpy() for key, value in parameters.items()}
+    values = {key: value.cpu() for key, value in parameters.items()}
     ply = output / "splat.ply"
-    write_gaussian_ply(ply, values)
-    config, checkpoint = _write_inference_checkpoint(data, values, output)
-    return {"ply_path": str(ply), "ply_sha256": file_sha256(ply),
-            "config_path": str(config), "checkpoint_path": str(checkpoint)}
-
-
-def _write_inference_checkpoint(data, values, output):
-    """Save a derived inference model in the pinned Nerfstudio directory layout."""
+    write_gaussian_ply(ply, {key: value.numpy() for key, value in values.items()})
     config = copy.deepcopy(data.config)
     config.output_dir = (output/"inference").resolve()
-    config.experiment_name, config.timestamp = "gamesplat", "run"
+    config.experiment_name, config.timestamp = EXPERIMENT, TIMESTAMP
     config.relative_model_dir = Path("nerfstudio_models")
     config.load_step = data.step
     config.pipeline.datamanager.data = data.dataset_path.resolve()
@@ -223,10 +193,10 @@ def _write_inference_checkpoint(data, values, output):
     for key, value in values.items():
         if prefix+key not in state:
             raise ValueError(f"Source checkpoint lacks Gaussian parameter {key}")
-        state[prefix+key] = torch.as_tensor(value).cpu()
+        state[prefix+key] = value
     path = directory/f"step-{data.step:09d}.ckpt"
-    # Export weights only for the standard renderer and evaluator.
     torch.save({"step": data.step, "pipeline": state, "optimizers": {}, "scalers": {}}, path)
     config_path = directory.parent/"config.yml"
     config_path.write_text(yaml.dump(config))
-    return config_path, path
+    return {"ply_path": str(ply), "ply_sha256": file_sha256(ply),
+            "config_path": str(config_path), "checkpoint_path": str(path)}

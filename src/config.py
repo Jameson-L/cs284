@@ -7,7 +7,6 @@ from pathlib import Path
 import yaml
 
 DEFAULT_SEED = 42
-TRANSFER_STRENGTHS = (0.0625, 0.125, 0.25, 0.5, 1.0)
 
 
 @dataclass

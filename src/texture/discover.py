@@ -1,15 +1,13 @@
 """Discover and verify repeated 3D regions using only calibrated training images."""
 
 import copy
-import json
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
-from pathlib import Path
 
 import cv2
 import numpy as np
 
-from ..config import DEFAULT_SEED
+from ..colmap import image_path
 from .matching import repeat_hypotheses, verify_in_reserved_frames
 from .tracks import (
     camera_stations,
@@ -22,7 +20,7 @@ from .tracks import (
 MAX_DISCOVERY_FRAMES = 700
 
 
-def discover_rgb_repeats(data, *, seed=DEFAULT_SEED):
+def discover_rgb_repeats(data, splits, *, seed):
     # Seed OpenCV's FLANN matching on this thread.
     cv2.setRNGSeed(seed % (2**31))
     dataset = data.dataset_path
@@ -46,15 +44,11 @@ def discover_rgb_repeats(data, *, seed=DEFAULT_SEED):
         raise ValueError("3D repeat discovery requires undistorted perspective images")
     widths = cameras.width.reshape(-1).numpy()
     heights = cameras.height.reshape(-1).numpy()
-    names = [p.name for p in files]
-    declared = json.loads((dataset / "transforms.json").read_text())
-    if "train_filenames" in declared and set(names) != {
-        Path(p).name for p in declared["train_filenames"]
-    }:
+    names = [image_path(dataset, path) for path in files]
+    training_paths = set(names)
+    if "train" in splits and training_paths != splits["train"]:
         raise ValueError("Training camera names disagree with the declared split")
-    if set(names).intersection(
-        Path(p).name for key in ("val_filenames", "test_filenames") for p in declared.get(key, ())
-    ):
+    if any(not training_paths.isdisjoint(splits.get(split, ())) for split in ("val", "test")):
         raise ValueError(
             "Repeat discovery requires training images disjoint from evaluation splits"
         )
@@ -87,29 +81,33 @@ def discover_rgb_repeats(data, *, seed=DEFAULT_SEED):
         flush=True,
     )
 
-    def read_features(i):
+    def read_features(i, *, nfeatures, resize):
         gray = cv2.imread(str(files[i]), cv2.IMREAD_GRAYSCALE)
         if gray is None or gray.shape != (heights[i], widths[i]):
             raise ValueError(
-                f"Training image size differs from calibrated camera in {files[i].name}"
+                f"Training image size differs from calibrated camera in {names[i]}"
             )
         mask = None
-        if training.mask_filenames is not None:
-            mask = cv2.imread(str(training.mask_filenames[i]), cv2.IMREAD_GRAYSCALE)
+        mask_path = training.mask_filenames[i] if training.mask_filenames is not None else None
+        if mask_path is not None:
+            mask = cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE)
             if mask is None or mask.shape != gray.shape:
                 raise ValueError("Training mask dimensions disagree with the source image")
             mask = (mask > 127).astype(np.uint8) * 255
-        scale = min(1.0, 1100 / gray.shape[1])
+        scale = min(1.0, 1100 / gray.shape[1]) if resize else 1.0
         if scale < 1:
             gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
             if mask is not None:
                 mask = cv2.resize(mask, gray.shape[::-1], interpolation=cv2.INTER_NEAREST)
-        points = extract(gray, cv2.SIFT_create(nfeatures=1700, contrastThreshold=0.018), mask)
+        points = extract(gray, cv2.SIFT_create(nfeatures=nfeatures, contrastThreshold=0.018), mask)
         points.xy /= scale
         return points
 
+    def discovery_features(i):
+        return read_features(i, nfeatures=1700, resize=True)
+
     with ThreadPoolExecutor(max_workers=8) as pool:
-        features = list(pool.map(read_features, discovery_frames))
+        features = list(pool.map(discovery_features, discovery_frames))
     print(f"Extracted RGB features from {len(features)} discovery frames", flush=True)
     tracks = track_features(
         features,
@@ -135,19 +133,8 @@ def discover_rgb_repeats(data, *, seed=DEFAULT_SEED):
         return arrays, []
 
     @lru_cache(maxsize=160)
-    def read_features(i):
-        gray = cv2.imread(str(files[i]), cv2.IMREAD_GRAYSCALE)
-        expected = int(arrays["heights"][i]), int(arrays["widths"][i])
-        if gray is None or gray.shape != expected:
-            raise ValueError("Reserved training image differs from the discovery camera")
-        mask_path = training.mask_filenames[i] if training.mask_filenames is not None else None
-        mask = None
-        if mask_path is not None:
-            mask = cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE)
-            if mask is None or mask.shape != gray.shape:
-                raise ValueError("Reserved camera mask dimensions disagree with the source image")
-            mask = (mask > 127).astype(np.uint8) * 255
-        return extract(gray, cv2.SIFT_create(nfeatures=2400, contrastThreshold=0.018), mask)
+    def reserved_features(i):
+        return read_features(i, nfeatures=2400, resize=False)
 
     cv2.setRNGSeed(seed % (2**31))
     proposals = list(repeat_hypotheses(arrays, seed=seed))
@@ -156,7 +143,7 @@ def discover_rgb_repeats(data, *, seed=DEFAULT_SEED):
     )
     candidates = []
     for index, item in enumerate(proposals):
-        verified = verify_in_reserved_frames(arrays, item, read_features)
+        verified = verify_in_reserved_frames(arrays, item, reserved_features)
         if verified is None:
             continue
         result = {**item, "candidate_index": index, "reserved_verification": verified}

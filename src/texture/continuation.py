@@ -4,10 +4,10 @@ import sys
 
 import torch
 
-from ..baseline import training_command
+from ..baseline import training_command, training_config
 from ..checkpoint import gaussian_prefix, gaussian_values, load_checkpoint, set_render_checkpoint
-from ..config import Config, TrainConfig
-from ..io import file_sha256, run
+from ..config import TrainConfig
+from ..io import file_sha256, run_logged
 from ..ply import write_gaussian_ply
 
 
@@ -28,16 +28,12 @@ def append_donor_gaussians(state, additions):
 
 
 def continue_splatfacto(
-    dataset, source, output, steps, additions=None, *, seed, editable_rows,
-    initial_base_color=None, donor_guidance=None,
+    dataset, source, output, steps, *, source_hash, seed, editable_rows,
+    additions=None, initial_base_color=None, guidance=None,
 ):
     """Return the final checkpoint, config and full, unfiltered Gaussian PLY."""
-    source = source.resolve()
-    source_hash = file_sha256(source)
     input_path = source
     start_step = int(source.stem.removeprefix("step-"))
-    if editable_rows is None:
-        raise ValueError("Texture continuation requires editable Gaussian rows")
     if additions is not None and initial_base_color is not None:
         raise ValueError("Choose either donor seeds or receiver base-color initialization")
     if initial_base_color is not None:
@@ -62,9 +58,7 @@ def continue_splatfacto(
         del state
     effective_source_hash = source_hash if input_path == source else file_sha256(input_path)
 
-    train = TrainConfig(iterations=steps, seed=seed)
-    cfg = Config(train=train.validate())
-    args = training_command(dataset, output, cfg)[1:]
+    args = training_command(dataset, output, TrainConfig(iterations=steps, seed=seed))[1:]
     command = [
         sys.executable,
         "-m",
@@ -81,13 +75,13 @@ def continue_splatfacto(
     output.mkdir(parents=True, exist_ok=True)
     torch.save(editable_rows, editable_path)
     command.extend(("--editable-gaussians", str(editable_path)))
-    if donor_guidance is not None:
-        guidance_path = output / "donor_guidance.pt"
-        torch.save(donor_guidance, guidance_path)
-        command.extend(("--donor-guidance", str(guidance_path)))
-    run(command, output / "train.log")
+    if guidance is not None:
+        guidance_path = output / "transfer_guidance.pt"
+        torch.save(guidance, guidance_path)
+        command.extend(("--transfer-guidance", str(guidance_path)))
+    run_logged(command, output / "train.log")
 
-    (config,) = (output / "outputs").rglob("config.yml")
+    config = training_config(output)
     final_step = start_step + steps
     checkpoint = config.parent / "nerfstudio_models" / f"step-{final_step:09d}.ckpt"
     original = load_checkpoint(input_path)
@@ -112,7 +106,7 @@ def continue_splatfacto(
     ply = output / "splat.ply"
     write_gaussian_ply(ply, values)
     set_render_checkpoint(config, checkpoint, final_step)
-    if donor_guidance is not None:
+    if guidance is not None:
         guidance_path.unlink()
     if input_path != source:
         input_path.unlink()

@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 from .checkpoint import gaussian_values, load_checkpoint
-from .io import run
+from .io import run_logged
 from .ply import write_gaussian_ply
 
 
@@ -21,7 +21,7 @@ def render_flythrough(config_path: Path, output: Path) -> dict[str, str]:
     command = ["ns-render", "interpolate", "--pose-source", "train", "--interpolation-steps", "8",
                "--load-config", str(config_path), "--output-path", str(video)]
     try:
-        run(command, log)
+        run_logged(command, log)
         if not video.is_file():
             raise FileNotFoundError(f"Flythrough renderer did not write {video}")
     except (OSError, RuntimeError) as error:
