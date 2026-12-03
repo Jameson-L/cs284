@@ -3,6 +3,8 @@
 GameSplat trains a fixed-pose Gaussian splat from calibrated game frames and
 refines it using repeated 3D regions.
 
+[Paper](https://laurierke.github.io/bread-tea-bowen-jaewoo-engine-CS284/final/paper/main.pdf)
+
 ## Input
 
 Download the Stronghold, sparse Stronghold, and Winery ZIPs from
