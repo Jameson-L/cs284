@@ -20,7 +20,7 @@ from .tracks import (
 MAX_DISCOVERY_FRAMES = 700
 
 
-def discover_rgb_repeats(data, splits, *, seed):
+def discover_rgb_repeats(data, splits, *, seed, reserve_shift=0):
     # Seed OpenCV's FLANN matching on this thread.
     cv2.setRNGSeed(seed % (2**31))
     dataset = data.dataset_path
@@ -53,7 +53,9 @@ def discover_rgb_repeats(data, splits, *, seed):
             "Repeat discovery requires training images disjoint from evaluation splits"
         )
     stations = camera_stations(poses)
-    development_frames = np.flatnonzero(stations % 5 == 2)
+    station_count = int(stations.max()) + 1
+    reserved = (np.arange(2, station_count, 5) + reserve_shift) % station_count
+    development_frames = np.flatnonzero(np.isin(stations, reserved))
     available = np.setdiff1d(np.arange(len(files)), development_frames)
     groups = [available[stations[available] == i] for i in np.unique(stations[available])]
     if len(available) <= MAX_DISCOVERY_FRAMES:
