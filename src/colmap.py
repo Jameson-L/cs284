@@ -112,14 +112,18 @@ def prepare_colmap_dataset(dataset: Path):
     available = {path.name for path in (dataset / "images").iterdir() if path.is_file()}
     if len(images) < 3 or any(image["name"] not in available for image in images):
         raise ValueError("COLMAP images must correspond to files in dataset/images")
-    frames, splits, train_ids = [], {"train": [], "val": [], "test": []}, set()
-    for index, image in enumerate(images):
-        split = {0: "val", HOLDOUT_EVERY // 2: "test"}.get(index % HOLDOUT_EVERY, "train")
+    # Hold out whole camera positions, not single frames: captures that take several
+    # views from one spot would otherwise test on positions also seen in training.
+    frames, splits, train_ids, positions = [], {"train": [], "val": [], "test": []}, set(), {}
+    for image in images:
+        c2w = _camera_to_world(image["qvec"], image["tvec"])
+        position = positions.setdefault(tuple(np.round(c2w[:3, 3], 4) + 0.0), len(positions))
+        split = {0: "val", HOLDOUT_EVERY // 2: "test"}.get(position % HOLDOUT_EVERY, "train")
         relative = f"images/{image['name']}"
         splits[split].append(relative)
         if split == "train":
             train_ids.add(image["id"])
-        frames.append({"file_path": relative, "transform_matrix": _camera_to_world(image["qvec"], image["tvec"]).tolist(),
+        frames.append({"file_path": relative, "transform_matrix": c2w.tolist(),
                        **cameras[image["camera"]]})
     points = []
     for line in (model / "points3D.txt").read_text().splitlines():
