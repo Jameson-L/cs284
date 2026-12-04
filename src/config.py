@@ -7,6 +7,7 @@ from pathlib import Path
 import yaml
 
 DEFAULT_SEED = 42
+RASTERIZE_MODES = ("classic", "antialiased")
 
 
 @dataclass
@@ -15,12 +16,18 @@ class TrainConfig:
 
     iterations: int = 30000
     seed: int = DEFAULT_SEED
+    surface_init: bool = False
+    rasterize_mode: str = "classic"
 
     def validate(self):
         if type(self.iterations) is not int or self.iterations < 1:
             raise ValueError("train.iterations must be a positive integer")
         if type(self.seed) is not int or self.seed < 0:
             raise ValueError("train.seed must be a non-negative integer")
+        if type(self.surface_init) is not bool:
+            raise ValueError("train.surface_init must be true or false")
+        if self.rasterize_mode not in RASTERIZE_MODES:
+            raise ValueError("train.rasterize_mode must be classic or antialiased")
         return self
 
 

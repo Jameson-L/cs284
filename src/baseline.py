@@ -1,6 +1,7 @@
 """Train a baseline Splatfacto reconstruction from calibrated images."""
 
 import importlib.metadata
+import sys
 import time
 from pathlib import Path
 
@@ -22,6 +23,7 @@ def training_command(dataset: Path, run_dir: Path, train: TrainConfig) -> list[s
         "--pipeline.datamanager.train-cameras-sampling-seed", str(train.seed),
         "--vis", "tensorboard", "--viewer.quit-on-train-completion", "True",
         "--pipeline.model.camera-optimizer.mode", "off",
+        "--pipeline.model.rasterize-mode", train.rasterize_mode,
     ]
 
 
@@ -36,6 +38,8 @@ def train(dataset: Path, run_dir: Path, cfg: Config) -> dict:
     run_dir.mkdir(parents=True)
     prepare_colmap_dataset(dataset)
     command = training_command(dataset, run_dir, cfg.train)
+    if cfg.train.surface_init:
+        command = [sys.executable, "-m", "gamesplat.surface_init", *command[1:]]
     versions = {}
     for name in ("gamesplat", "nerfstudio", "gsplat", "torch", "numpy"):
         try:

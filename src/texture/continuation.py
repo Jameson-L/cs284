@@ -3,6 +3,7 @@
 import sys
 
 import torch
+import yaml
 
 from ..baseline import training_command, training_config
 from ..checkpoint import gaussian_prefix, gaussian_values, load_checkpoint, set_render_checkpoint
@@ -58,7 +59,10 @@ def continue_splatfacto(
         del state
     effective_source_hash = source_hash if input_path == source else file_sha256(input_path)
 
-    args = training_command(dataset, output, TrainConfig(iterations=steps, seed=seed))[1:]
+    # Refinement renders the way the baseline was trained.
+    source_config = yaml.unsafe_load((source.parent.parent / "config.yml").read_text())
+    train = TrainConfig(iterations=steps, seed=seed, rasterize_mode=source_config.pipeline.model.rasterize_mode)
+    args = training_command(dataset, output, train.validate())[1:]
     command = [
         sys.executable,
         "-m",

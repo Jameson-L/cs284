@@ -51,6 +51,13 @@ fits a shared template for each selected pair. [Splat and Replace, §4.3](https:
 A positive `guidance_weight` keeps `color` and `donor` refinement closer to
 their transfer targets.
 
+For MineSplat captures, `train.surface_init: true` starts each seed Gaussian as
+a flat disc lying in the block face its point was raycast onto, instead of a
+randomly oriented sphere. The face comes from the point's world coordinates,
+which lie on a 1/16-block plane along one axis, so existing captures work
+unchanged. [`configs/surface.yaml`](configs/surface.yaml) trains such a
+baseline; its run ID gains `-surface`.
+
 ## Outputs
 
 GameSplat derives a run ID from the scene and config and requires a new run

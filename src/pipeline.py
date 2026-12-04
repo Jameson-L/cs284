@@ -13,6 +13,10 @@ from .render import export_baseline, render_flythrough
 def workflow_name(dataset_name: str, cfg: Config) -> str:
     """Name a run from its dataset and effective training and refinement settings."""
     name = f"{dataset_name}-{cfg.train.seed}-{cfg.train.iterations}"
+    if cfg.train.surface_init:
+        name += "-surface"
+    if cfg.train.rasterize_mode == "antialiased":
+        name += "-aa"
     texture = cfg.texture
     if texture is None or not texture.methods:
         return f"{name}-baseline"
