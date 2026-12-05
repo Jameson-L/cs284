@@ -87,7 +87,7 @@ def score_repeat_crops(data, values, batches):
 
 
 def _fit_union_pairs(data, original, pairs, cfg):
-    """Fit disjoint repeat pairs with one model and one matched crop schedule."""
+    """Fit disjoint repeat pairs with one model and one matched full-image schedule."""
     from .union import fit_union
 
     print(f"Fitting union for {len(pairs)} disjoint 3D repeats", flush=True)
