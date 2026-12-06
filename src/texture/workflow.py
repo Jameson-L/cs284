@@ -64,24 +64,24 @@ def run_texture(run_dir, dataset, source_config, source, calibration_hash, cfg):
     return report
 
 
+def _check_discovery_cameras(data, tracks):
+    names = [image_path(data.dataset_path, path) for path in data.manager.train_dataset.image_filenames]
+    if names != tracks["training_names"].tolist():
+        raise ValueError("Repeat discovery cameras differ from the training cameras")
+    for index in np.linspace(0, len(names) - 1, 8).astype(int):
+        intrinsics, pose = camera_calibration(data.camera(int(index)))
+        expected_intrinsics = tracks["intrinsics"][index][[0, 1, 0, 1], [0, 1, 2, 2]]
+        if not np.allclose(
+            pose, tracks["poses"][index] * [1, -1, -1, 1], atol=2e-5
+        ) or not np.allclose(intrinsics, expected_intrinsics, atol=2e-5):
+            raise ValueError("Repeat discovery and Splatfacto use different camera calibration")
+
+
 def _fit_methods(dataset, source_config, source, splits, output, cfg):
     cv2.setNumThreads(1)
     data = TextureScene(dataset, source_config)
     if data.checkpoint_path.resolve() != source:
         raise ValueError("The reconstruction checkpoint differs from the latest checkpoint")
-    tracks, candidates = discover_rgb_repeats(data, splits, seed=cfg.seed)
-    if candidates:
-        names = [image_path(dataset, path) for path in data.manager.train_dataset.image_filenames]
-        if names != tracks["training_names"].tolist():
-            raise ValueError("Repeat discovery cameras differ from the training cameras")
-        for index in np.linspace(0, len(names) - 1, 8).astype(int):
-            intrinsics, pose = camera_calibration(data.camera(int(index)))
-            expected_intrinsics = tracks["intrinsics"][index][[0, 1, 0, 1], [0, 1, 2, 2]]
-            if not np.allclose(
-                pose, tracks["poses"][index] * [1, -1, -1, 1], atol=2e-5
-            ) or not np.allclose(intrinsics, expected_intrinsics, atol=2e-5):
-                raise ValueError("Repeat discovery and Splatfacto use different camera calibration")
-
     methods = {}
     controls = {}
     regions = {}
@@ -89,42 +89,55 @@ def _fit_methods(dataset, source_config, source, splits, output, cfg):
         "dataset": str(dataset),
         "source_step": data.step,
         "source_checkpoint": str(source),
-        "discovered_repeats": len(candidates),
         "methods": methods,
         "controls": controls,
     }
     transfers = {}
     count = len(data.model.gauss_params["means"])
-    ownership, ranked, coverage = rank_repeats(data, tracks, candidates)
-    for method in cfg.methods:
-        fitted, selection, fit, control = fit_rgb_repeats(ownership, ranked, coverage, method, cfg)
-        method_report = methods[method] = {"repeat_fit": fit}
-        if fitted is None:
-            reason = ("No verified 3D repeat supported union fitting" if method == "union"
-                      else "No repeat transfer improved reserved training views")
-            method_report.update(status="skipped", reason=fit.get("skip_reason", reason))
-            continue
-        method_output = output / method
-        method_output.mkdir()
-        method_regions = regions[method] = {method: _scoring_regions(tracks, selection)}
-        control_name = f"{method}_control"
-        method_report.update(status="complete", control=control_name)
-        if method in ("color", "donor"):
-            transfers[method] = _transfer_parameters(fitted, selection, method, count)
-            method_report["added_splats"] = len(fitted["means"]) - count
-        else:
-            for side in ("receiver", "donor"):
-                method_regions[f"union_{side}"] = _scoring_regions(
-                    tracks, [patch for patch in selection if patch["side"] == side],
-                )
-            method_report.update(_export_union_model(data, fitted, method_output),
-                                 gaussian_count_delta=len(fitted["means"]) - count)
-            control_values, control_details = control
-            control_output = output / control_name
-            control_output.mkdir()
-            controls[control_name] = {**control_details, **_export_union_model(data, control_values, control_output)}
-            del control_values
-        del fitted, selection, control
+    pending = cfg.methods
+    for reserve_shift in (0, 1):
+        tracks, candidates = discover_rgb_repeats(data, splits, seed=cfg.seed, reserve_shift=reserve_shift)
+        if candidates:
+            _check_discovery_cameras(data, tracks)
+        count_key = "fallback_discovered_repeats" if reserve_shift else "discovered_repeats"
+        report[count_key] = len(candidates)
+        ownership, ranked, coverage = rank_repeats(data, tracks, candidates)
+        skipped = []
+        for method in pending:
+            fitted, selection, fit, control = fit_rgb_repeats(ownership, ranked, coverage, method, cfg)
+            method_report = methods[method] = {"repeat_fit": fit}
+            if reserve_shift:
+                method_report["reserve_shift"] = reserve_shift
+            if fitted is None:
+                reason = ("No verified 3D repeat supported union fitting" if method == "union"
+                          else "No repeat transfer improved reserved training views")
+                method_report.update(status="skipped", reason=fit.get("skip_reason", reason))
+                skipped.append(method)
+                continue
+            method_output = output / method
+            method_output.mkdir()
+            method_regions = regions[method] = {method: _scoring_regions(tracks, selection)}
+            control_name = f"{method}_control"
+            method_report.update(status="complete", control=control_name)
+            if method in ("color", "donor"):
+                transfers[method] = _transfer_parameters(fitted, selection, method, count)
+                method_report["added_splats"] = len(fitted["means"]) - count
+            else:
+                for side in ("receiver", "donor"):
+                    method_regions[f"union_{side}"] = _scoring_regions(
+                        tracks, [patch for patch in selection if patch["side"] == side],
+                    )
+                method_report.update(_export_union_model(data, fitted, method_output),
+                                     gaussian_count_delta=len(fitted["means"]) - count)
+                control_values, control_details = control
+                control_output = output / control_name
+                control_output.mkdir()
+                controls[control_name] = {**control_details, **_export_union_model(data, control_values, control_output)}
+                del control_values
+            del fitted, selection, control
+        if not skipped:
+            break
+        pending = skipped
     return report, regions, transfers
 
 
