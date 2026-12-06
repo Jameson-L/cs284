@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,21 +14,23 @@ def write_json(path: Path, value, *, exclusive=False):
             stream.write(content)
         return
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(content)
+    tmp.write_text(content, encoding="utf-8")
     tmp.replace(path)
 
 
 def run_logged(command: list[str], log: Path):
     """Write subprocess output to a log and include its tail on failure."""
     log.parent.mkdir(parents=True, exist_ok=True)
-    with log.open("a") as out:
+    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+    with log.open("a", encoding="utf-8") as out:
         out.write(f"\n{datetime.now(timezone.utc).isoformat()} {command!r}\n")
         out.flush()
         print("Running:", " ".join(command), flush=True)
         try:
-            subprocess.run(command, stdout=out, stderr=subprocess.STDOUT, check=True)
+            subprocess.run(command, stdout=out, stderr=subprocess.STDOUT, env=env, check=True)
         except subprocess.CalledProcessError as exc:
-            raise RuntimeError(f"Command failed; see {log}\n{log.read_text()[-6000:]}") from exc
+            tail = log.read_text(encoding="utf-8", errors="replace")[-6000:]
+            raise RuntimeError(f"Command failed; see {log}\n{tail}") from exc
 
 
 def file_sha256(path):
